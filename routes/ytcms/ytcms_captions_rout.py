@@ -15,6 +15,7 @@ from db.videos_db import get_owned_video
 from db.ytsprites.ytsprites_db import fetch_video_storage_path
 from db.ytcms.captions_db import set_video_captions, reset_video_captions, get_video_captions_status
 from utils.security_ut import get_current_user
+from services.ytcms.speaker_propagate_srv import propagate_to_translations
 
 from services.ytcms.ytcms_client_srv import (
     submit_storage_job,
@@ -477,8 +478,19 @@ async def captions_diarize_status(request: Request, video_id: str = Query(...)):
             meta_patch = {"diarized": diarized, "speakers": speakers, "diarize_error": str(info.get("diarize_error") or "")}
             # keep the captions record (path, language) as is; only the diarization info is added to the meta
             await set_video_captions(c, video_id, row.get("captions_vtt"), row.get("captions_lang"), meta_patch)
+            storage_rel_p = ""
+            try:
+                owned_p = await get_owned_video(c, video_id, user["user_uid"])
+                storage_rel_p = ((owned_p or {}).get("storage_path") or "").strip().rstrip("/")
+            except Exception:
+                storage_rel_p = ""
         finally:
             await release_conn(c)
+
+        # the text of the cues did not change, so the colours can be copied into existing translations
+        if diarized and storage_rel_p:
+            pres = await propagate_to_translations(request.app.state.storage, storage_rel_p)
+            print(f"[YTCMS] speaker colours copied to translations video_id={video_id}: {pres}")
 
     return {"ok": True, "active": True, "state": "done", "percent": 100, "diarized": diarized, "speakers": speakers,
             "message": "" if diarized else "fewer than two speakers found - captions left without colours"}

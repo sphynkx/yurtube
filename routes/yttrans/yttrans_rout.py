@@ -1,5 +1,6 @@
 from __future__ import annotations
 import os
+import re
 import json
 import inspect
 import asyncio
@@ -13,10 +14,13 @@ from config.config import settings
 from db import get_conn, release_conn
 from db.videos_db import get_owned_video
 from utils.security_ut import get_current_user
+from services.ytcms.speaker_propagate_srv import propagate_to_translations
+from utils.ytcms.speaker_tags_ut import copy_speaker_tags, has_speaker_tags
 
 from services.ytstorage.base_srv import StorageClient
 from services.yttrans.yttrans_client_srv import (
     list_languages,
+    pick_yttrans_server,
     submit_translate,
     get_status,
     get_partial_result,
@@ -178,6 +182,15 @@ async def video_translations_page(request: Request, video_id: str) -> Any:
         if has_captions:
             try:
                 langs, default_src, meta = await list_languages()
+                meta = dict(meta or {})
+                # address of the server that answered, if the service does not advertise its own
+                if not meta.get("host"):
+                    try:
+                        srv = await pick_yttrans_server()
+                        meta["host"] = srv.host
+                        meta["port"] = str(srv.port)
+                    except Exception:
+                        pass
             except Exception as e:
                 langs = []
                 default_src = "auto"
@@ -200,6 +213,17 @@ async def video_translations_page(request: Request, video_id: str) -> Any:
         # Sort by display name
         target_langs_view.sort(key=lambda x: ((x.get("name") or "").lower(), (x.get("code") or "").lower()))
 
+        # engines (translation models) the service offers: JSON string in meta
+        engines: List[Dict[str, Any]] = []
+        try:
+            raw = json.loads(str((meta or {}).get("engines_json") or "[]"))
+            if isinstance(raw, list):
+                for e in raw:
+                    if isinstance(e, dict) and str(e.get("id") or "").strip():
+                        engines.append(e)
+        except Exception:
+            engines = []
+
         csrf_token = _get_csrf_cookie(request)
         return templates.TemplateResponse(
             "manage/video_translations.html",
@@ -211,6 +235,7 @@ async def video_translations_page(request: Request, video_id: str) -> Any:
                 "target_langs": target_langs_view,
                 "default_source_lang": default_src,
                 "yttrans_meta": meta,
+                "yttrans_engines": engines,
                 "trans_meta": trans_meta,
                 "existing_langs": existing_langs,
                 "csrf_token": csrf_token,
@@ -232,6 +257,7 @@ async def translations_generate(
     video_id: str,
     csrf_token: Optional[str] = Form(None),
     lang: List[str] = Form([]),
+    engine: Optional[str] = Form(None),
 ) -> Any:
     user = get_current_user(request)
     if not user:
@@ -266,13 +292,19 @@ async def translations_generate(
     except Exception:
         src_vtt = "WEBVTT\n\n"
 
+    # translation engine chosen in the form (the service validates it against its own list)
+    engine_id = (engine or "").strip()
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.+\-]{0,63}$", engine_id):
+        engine_id = ""
+    options = {"engine": engine_id} if engine_id else None
+
     try:
         job_id, job_server = await submit_translate(
             video_id=video_id,
             src_vtt=src_vtt,
             src_lang="auto",
             target_langs=target_langs,
-            options=None,
+            options=options,
         )
     except Exception as e:
         print(f"[YTTRANS] submit failed video_id={video_id}: {e}")
@@ -298,8 +330,10 @@ async def translations_generate(
         try:
             pr: Dict[str, Any] = {"state": "running", "percent": -1, "message": "", "ready_langs": [], "total_langs": 0}
 
-            # Poll partial until DONE/FAILED
-            for _ in range(900):  # ~15 min
+            # Poll partial until DONE/FAILED (a long video on a CPU model takes hours, not minutes)
+            import time as _time
+            deadline = _time.monotonic() + 12 * 3600
+            while _time.monotonic() < deadline:
                 pr = await get_partial_result(job_id, server=job_server)
 
                 # Persist last known status (optional, used by UI)
@@ -319,7 +353,7 @@ async def translations_generate(
                 if st in ("done", "failed"):
                     break
 
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(2.0)
 
             if (pr.get("state") or "").lower() != "done":
                 print(f"[YTTRANS] job failed video_id={video_id} job_id={job_id} server={job_server} msg={pr.get('message')}")
@@ -336,11 +370,25 @@ async def translations_generate(
             captions_dir = os.path.join(storage_rel, "captions")
             await _touch_dir(storage_client, captions_dir)
 
+            # speaker colours of the source captions (if any) are kept in the translations
+            colour_src = ""
+            try:
+                colour_src = await _read_text(storage_client, os.path.join(captions_dir, "captions.vtt"), encoding="utf-8")
+            except Exception:
+                colour_src = ""
+            if not has_speaker_tags(colour_src):
+                colour_src = ""
+
             wrote_langs: List[str] = []
             for lang_code, vtt_text in entries:
                 if not lang_code:
                     continue
                 rel = os.path.join(captions_dir, f"{lang_code}.vtt")
+                if colour_src:
+                    try:
+                        vtt_text, _tinfo = copy_speaker_tags(colour_src, vtt_text or "")
+                    except Exception as e:
+                        print(f"[YTTRANS] speaker tags copy failed lang={lang_code} video_id={video_id}: {e}")
                 try:
                     await _write_bytes(storage_client, rel, (vtt_text or "").encode("utf-8"))
                     wrote_langs.append(lang_code)
@@ -431,6 +479,37 @@ async def translations_delete(
     trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     await _write_translations_meta(storage_client, storage_rel, trans_meta)
 
+    return RedirectResponse(url=f"/manage/video/{video_id}/translations", status_code=303)
+
+
+@router.post("/manage/video/{video_id}/translations/recolor", response_class=HTMLResponse)
+async def translations_recolor(
+    request: Request,
+    video_id: str,
+    csrf_token: Optional[str] = Form(None),
+) -> Any:
+    """
+    Copy speaker colours from captions/captions.vtt into all existing translations (matched by cue times).
+    Translations made from another version of the captions (cue times differ) are left as they are.
+    """
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse("/auth/login", status_code=302)
+
+    if not _validate_csrf(request, csrf_token):
+        return JSONResponse({"ok": False, "error": "csrf_required"}, status_code=403)
+
+    conn = await get_conn()
+    try:
+        owned = await get_owned_video(conn, video_id, user["user_uid"])
+        if not owned:
+            return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+        storage_rel = owned["storage_path"].rstrip("/")
+    finally:
+        await release_conn(conn)
+
+    res = await propagate_to_translations(request.app.state.storage, storage_rel)
+    print(f"[YTTRANS] recolor video_id={video_id} result={res}")
     return RedirectResponse(url=f"/manage/video/{video_id}/translations", status_code=303)
 
 

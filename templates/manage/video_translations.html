@@ -67,6 +67,13 @@
             </ul>
 
             <div style="margin-top:8px;">
+              {% if yttrans_engines and yttrans_engines|length > 1 %}
+              <label style="font-size:12px; margin-right:8px;" title="Translation model. Different models give different quality and speed">Model:
+                <select name="engine">
+                  {% for e in yttrans_engines %}<option value="{{ e["id"] }}" {{ 'selected' if e.get("default") else '' }}>{{ e.get("title") or e["id"] }}</option>{% endfor %}
+                </select>
+              </label>
+              {% endif %}
               <button type="submit"
                       formaction="/manage/video/{{ video_id }}/translations/generate"
                       title="Generate selected translations">Generate</button>
@@ -74,6 +81,10 @@
                       formaction="/manage/video/{{ video_id }}/translations/delete"
                       style="margin-left:8px;"
                       title="Delete selected translations">Delete</button>
+              <button type="submit"
+                      formaction="/manage/video/{{ video_id }}/translations/recolor"
+                      style="margin-left:8px;"
+                      title="Copy speaker colours of the original captions into the existing translations (no new translation needed)">Copy speaker colours</button>
 			  <button type="submit"
                       formaction="/manage/video/{{ video_id }}/translations/reset_all"
                       style="margin-left:8px; background:#b00020; color:#fff;"
