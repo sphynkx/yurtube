@@ -109,6 +109,7 @@ async def ask_page(request: Request, v: str = "") -> Any:
             "video_title": video.get("title") or v,
             "is_owner": str(video.get("author_uid")) == user["user_uid"],
             "csrf_token": read_cookie_token(request, settings),
+            "csrf_cookie_name": getattr(settings, "CSRF_COOKIE_NAME", "yt_csrf"),
             "brand_logo_url": settings.BRAND_LOGO_URL,
             "brand_tagline": settings.BRAND_TAGLINE,
             "favicon_url": settings.FAVICON_URL,

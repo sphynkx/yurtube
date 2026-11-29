@@ -19,9 +19,32 @@
   var busy = false;
   var abortCtl = null;
 
-  // fetch() is patched globally (csrf_fetch.js) and adds the CSRF header itself
-  function api(path, opts) {
+  // CSRF (double submit): the token from the cookie goes into the X-CSRF-Token header.
+  // Done here on purpose - this page must not depend on the global csrf_fetch.js patch.
+  var CSRF_COOKIE = root.getAttribute('data-csrf-cookie') || 'yt_csrf';
+  function csrfToken() {
+    var parts = document.cookie ? document.cookie.split('; ') : [];
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i], k = p.indexOf('=');
+      if (k > 0 && p.slice(0, k) === CSRF_COOKIE) {
+        try { return decodeURIComponent(p.slice(k + 1)); } catch (e) { return p.slice(k + 1); }
+      }
+    }
+    return '';
+  }
+  function withCsrf(opts) {
     opts = opts || {};
+    var h = {};
+    var src = opts.headers || {};
+    Object.keys(src).forEach(function (k) { h[k] = src[k]; });
+    h['X-CSRF-Token'] = csrfToken();
+    opts.headers = h;
+    opts.credentials = 'same-origin';
+    return opts;
+  }
+
+  function api(path, opts) {
+    opts = withCsrf(opts);
     return fetch(BASE + path, opts).then(function (r) {
       return r.json().catch(function () { return { ok: false, error: 'bad_response', message: 'HTTP ' + r.status }; })
         .then(function (j) { j._http = r.status; return j; });
@@ -203,10 +226,10 @@
       var bubble = null, acc = '';
       abortCtl = new AbortController();
 
-      fetch(BASE + '/sessions/' + encodeURIComponent(s.session_id) + '/send', {
+      fetch(BASE + '/sessions/' + encodeURIComponent(s.session_id) + '/send', withCsrf({
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: text, file_ids: ids }), signal: abortCtl.signal
-      }).then(function (resp) {
+      })).then(function (resp) {
         if (!resp.ok || !resp.body) {
           return resp.json().catch(function () { return {}; }).then(function (j) { throw new Error(errText(j) || ('HTTP ' + resp.status)); });
         }
