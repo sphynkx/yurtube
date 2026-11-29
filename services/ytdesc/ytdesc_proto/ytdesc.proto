@@ -1,0 +1,280 @@
+syntax = "proto3";
+
+package ytdesc.v1;
+
+import "google/protobuf/struct.proto";
+
+// ytdesc: video description + "Ask question" chat service.
+// Every call is scoped by the engine identity (taken from the auth token, never from the request)
+// and by user_uid (given by the engine, which is responsible for access checks).
+// Make sure that ytdesc.proto is identical to the one in the engine (yurtube)!!
+
+// ---------------------------------------------------------------- models
+
+message ListModelsRequest {}
+message ModelInfo {
+  string id = 1;                       // "dummy", "qwen25-7b", ...
+  string title = 2;
+  string kind = 3;                     // "local" (called by the service)
+  bool is_default = 4;
+}
+message ListModelsResponse {
+  repeated ModelInfo models = 1;
+  google.protobuf.Struct meta = 2;     // limits etc: { "max_message_chars":..., "max_file_mb":... }
+}
+
+// ---------------------------------------------------------------- description cache
+// The engine sends the content of the video's "description/" folder once.
+// description_hash = tree hash of the files (see README, "Description hash").
+
+message HasDescriptionRequest {
+  string video_id = 1;
+  string description_hash = 2;
+}
+message HasDescriptionResponse {
+  bool present = 1;
+}
+
+message PutDescriptionHeader {
+  string video_id = 1;
+  string expected_hash = 2;            // optional; verified when given
+}
+message PutDescriptionFile {
+  string path = 1;                     // relative path inside description/, "/" separated
+}
+message PutDescriptionMessage {
+  oneof item {
+    PutDescriptionHeader header = 1;   // first message
+    PutDescriptionFile file = 2;       // starts a new file
+    bytes data = 3;                    // bytes of the current file
+  }
+}
+message PutDescriptionResponse {
+  string description_hash = 1;
+  int32 files = 2;
+  int64 bytes = 3;
+  bool already_present = 4;
+}
+
+message DropDescriptionRequest {
+  string video_id = 1;
+}
+message DropDescriptionResponse {
+  int32 removed = 1;
+}
+
+// ---------------------------------------------------------------- sessions
+
+message Session {
+  string session_id = 1;
+  string user_uid = 2;
+  string video_id = 3;
+  string model = 4;
+  string title = 5;
+  string description_hash = 6;
+  string created_at = 7;               // ISO UTC
+  string updated_at = 8;
+  int32 message_count = 9;
+  google.protobuf.Struct meta = 10;
+}
+
+message CreateSessionRequest {
+  string user_uid = 1;
+  string video_id = 2;
+  string description_hash = 3;         // must be present in cache (HasDescription/PutDescription)
+  string model = 4;                    // empty = default model
+  string title = 5;
+  google.protobuf.Struct options = 6;
+}
+message GetSessionRequest {
+  string session_id = 1;
+  string user_uid = 2;
+}
+message ListSessionsRequest {
+  string user_uid = 1;
+  string video_id = 2;                 // optional filter
+}
+message ListSessionsResponse {
+  repeated Session sessions = 1;
+}
+
+message DeleteSessionRequest {
+  string session_id = 1;
+  string user_uid = 2;
+}
+// At least one of user_uid / video_id is required.
+message DeleteSessionsRequest {
+  string user_uid = 1;
+  string video_id = 2;
+  bool drop_description = 3;           // also drop cached description of video_id (when user_uid is empty)
+}
+message DeleteResponse {
+  int32 deleted = 1;
+}
+
+// ---------------------------------------------------------------- messages
+
+message AttachmentRef {
+  string file_id = 1;
+  string name = 2;
+  string content_type = 3;
+  int64 size = 4;
+}
+// A message is a list of typed parts. Only "text" and "attachment" exist now;
+// tool calls / images may be added later without changing the envelope.
+message Part {
+  oneof kind {
+    string text = 1;
+    AttachmentRef attachment = 2;
+  }
+}
+message Message {
+  string id = 1;                       // m000001, ...
+  string role = 2;                     // "user" | "assistant"
+  string ts = 3;                       // ISO UTC
+  repeated Part parts = 4;
+  google.protobuf.Struct meta = 5;     // model, timecodes, cancelled, ...
+}
+
+message GetHistoryRequest {
+  string session_id = 1;
+  string user_uid = 2;
+  int32 limit = 3;                     // last N messages, 0 = default
+}
+message GetHistoryResponse {
+  repeated Message messages = 1;
+}
+
+// ---------------------------------------------------------------- chat (local model)
+
+message SendMessageRequest {
+  string session_id = 1;
+  string user_uid = 2;
+  repeated Part parts = 3;             // user message (text and/or attachments uploaded with PutFile)
+  google.protobuf.Struct options = 4;  // { "temperature":0.2, ... } (provider specific, optional)
+}
+
+message ChatQueued {
+  int32 ahead = 1;                     // how many chats wait before this one
+}
+message ChatStarted {
+  string user_message_id = 1;
+  string assistant_message_id = 2;
+  string model = 3;
+}
+message ChatDelta {
+  string text = 1;
+}
+message ChatDone {
+  Message message = 1;                 // the saved assistant message
+  repeated double timecodes = 2;       // seconds, from [mm:ss] references in the answer
+  repeated double invalid_timecodes = 3; // references beyond the video duration
+}
+message ChatError {
+  string code = 1;
+  string message = 2;
+}
+message ChatEvent {
+  oneof event {
+    ChatQueued queued = 1;
+    ChatStarted started = 2;
+    ChatDelta delta = 3;
+    ChatDone done = 4;
+    ChatError error = 5;
+  }
+}
+
+// ---------------------------------------------------------------- external model support
+// The engine talks to an external model itself; the service stores the dialog and builds the context.
+
+message BuildContextRequest {
+  string session_id = 1;
+  string user_uid = 2;
+  int32 history_limit = 3;             // 0 = default
+}
+message BuildContextResponse {
+  string system_prompt = 1;            // rules + description text
+  repeated Message history = 2;        // previous messages (attachments of text type already inlined in "text" meta)
+  double duration_sec = 3;
+  google.protobuf.Struct meta = 4;
+}
+
+message NewMessage {
+  string role = 1;
+  repeated Part parts = 2;
+  google.protobuf.Struct meta = 3;
+}
+message AppendTurnRequest {
+  string session_id = 1;
+  string user_uid = 2;
+  repeated NewMessage messages = 3;    // usually: the user question + the assistant answer
+}
+message AppendTurnResponse {
+  repeated Message messages = 1;       // saved messages with ids; assistant ones carry timecodes in meta
+}
+
+// ---------------------------------------------------------------- files
+
+message PutFileHeader {
+  string session_id = 1;
+  string user_uid = 2;
+  string name = 3;
+  string content_type = 4;             // optional
+}
+message PutFileMessage {
+  oneof item {
+    PutFileHeader header = 1;
+    bytes data = 2;
+  }
+}
+message FileInfo {
+  string file_id = 1;
+  string name = 2;
+  string content_type = 3;
+  int64 size = 4;
+  string sha256 = 5;
+}
+message GetFileRequest {
+  string session_id = 1;
+  string user_uid = 2;
+  string file_id = 3;
+}
+message GetFileChunk {
+  FileInfo info = 1;                   // first chunk only
+  bytes data = 2;
+}
+
+message ExportSessionRequest {
+  string session_id = 1;
+  string user_uid = 2;
+}
+message ExportChunk {
+  string filename = 1;                 // first chunk only
+  bytes data = 2;
+}
+
+service Ask {
+  rpc ListModels (ListModelsRequest) returns (ListModelsResponse);
+
+  rpc HasDescription (HasDescriptionRequest) returns (HasDescriptionResponse);
+  rpc PutDescription (stream PutDescriptionMessage) returns (PutDescriptionResponse);
+  rpc DropDescription (DropDescriptionRequest) returns (DropDescriptionResponse);
+
+  rpc CreateSession (CreateSessionRequest) returns (Session);
+  rpc GetSession (GetSessionRequest) returns (Session);
+  rpc ListSessions (ListSessionsRequest) returns (ListSessionsResponse);
+  rpc DeleteSession (DeleteSessionRequest) returns (DeleteResponse);
+  rpc DeleteSessions (DeleteSessionsRequest) returns (DeleteResponse);
+  rpc GetHistory (GetHistoryRequest) returns (GetHistoryResponse);
+
+  // Local model: streaming answer. Cancel the call to stop generation (partial answer is saved).
+  rpc SendMessage (SendMessageRequest) returns (stream ChatEvent);
+
+  // External model (called by the engine): get context, then store the turn.
+  rpc BuildContext (BuildContextRequest) returns (BuildContextResponse);
+  rpc AppendTurn (AppendTurnRequest) returns (AppendTurnResponse);
+
+  rpc PutFile (stream PutFileMessage) returns (FileInfo);
+  rpc GetFile (GetFileRequest) returns (stream GetFileChunk);
+  rpc ExportSession (ExportSessionRequest) returns (stream ExportChunk);
+}

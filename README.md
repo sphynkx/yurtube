@@ -275,6 +275,18 @@ cd services/yttrans_proto
 ```
 
 
+### Video description and "Ask question" service (external, in development)
+Separate service (`ytdesc`, [repo](https://github.com/sphynkx/ytdesc)): keeps a written description of a video and chats about it with a model. The app sends the content of the video's `description/` folder to the service once, creates a chat session per user and video, streams the answers and shows the timecodes from the answers as links to the video moment.
+The feature is switched on by the server list (empty = disabled):
+```conf
+YTDESC_SERVERS=127.0.0.1:9097@TOKEN
+#YTDESC_SERVERS=grpcs://veda.example.org:8445@TOKEN   # a remote service behind nginx with TLS
+#YTDESC_TLS_CA_FILE=/path/to/ca.pem                   # only for a certificate from a custom CA
+```
+Every engine has its own token on the service side (`YTDESC_TOKENS=engine1=TOKEN1,engine2=TOKEN2`). Chats are stored on the service side only; deleting a video also deletes its chats.
+Current state: a prototype page `/ask?v=VIDEO_ID` (link "Ask about video (prototype)" in the video management menu). The owner can build a simple prototype description from the captions; the real description generator comes later. Make sure that `services/ytdesc/ytdesc_proto/ytdesc.proto` is identical with one at `ytdesc` service. If not - regenerate stubs with `services/ytdesc/ytdesc_proto/gen_proto.sh` (use `grpcio-tools` of the same version as the runtime, `grpcio==1.66.1`).
+
+
 ### Comments service (external)
 This is separate microservice for work with client side comments service. It communicates with CouchBase DB and exchanges info with app's client side part. To install and configure - see [ytcomments repo](https://github.com/sphynkx/ytcomments).
 

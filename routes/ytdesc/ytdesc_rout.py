@@ -1,0 +1,300 @@
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, AsyncIterator, Dict, List, Optional
+from urllib.parse import quote
+
+from fastapi import APIRouter, Request, UploadFile, File
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.templating import Jinja2Templates
+
+from config.config import settings
+from db import get_conn, release_conn
+from db.ytdesc.ytdesc_db import get_video_for_ask
+from services.ytdesc import ytdesc_client_srv as ytd
+from services.ytdesc import ytdesc_desc_srv as ydesc
+from services.ytstorage.base_srv import StorageClient
+from utils.csrf_ut import extract_supplied_token, read_cookie_token, validate_csrf
+from utils.security_ut import get_current_user
+
+log = logging.getLogger("ytdesc.rout")
+
+router = APIRouter(tags=["ytdesc"])
+templates = Jinja2Templates(directory="templates")
+templates.env.globals["sitename"] = settings.SITENAME
+
+_MAX_TEXT = 8000
+_CHUNK = 256 * 1024
+
+
+# ------------------------------------------------------------------ helpers
+
+def _err(code: str, message: str, http: int) -> JSONResponse:
+    return JSONResponse({"ok": False, "error": code, "message": message}, status_code=http, headers={"Cache-Control": "no-store"})
+
+
+def _ytd_err(e: ytd.YTDescError) -> JSONResponse:
+    return _err(e.code, e.message, e.http)
+
+
+async def _csrf_ok(request: Request) -> bool:
+    return validate_csrf(read_cookie_token(request, settings), await extract_supplied_token(request))
+
+
+def _can_view(video: Optional[Dict[str, Any]], user_uid: str) -> bool:
+    """The same rights as for watching the video: owner always, others - public/unlisted and processed."""
+    if not video:
+        return False
+    if str(video.get("author_uid")) == user_uid:
+        return True
+    return (str(video.get("status") or "").lower() in ("public", "unlisted")
+            and str(video.get("processing_status") or "").lower() == "ready")
+
+
+async def _load_video(video_id: str) -> Optional[Dict[str, Any]]:
+    conn = await get_conn()
+    try:
+        return await get_video_for_ask(conn, video_id)
+    finally:
+        await release_conn(conn)
+
+
+async def _ctx(request: Request, video_id: str):
+    """-> (user, video, error_response). Checks login, feature switch and access to the video."""
+    user = get_current_user(request)
+    if not user:
+        return None, None, _err("login_required", "please log in", 401)
+    if not ytd.is_enabled():
+        return user, None, _err("disabled", "Ask question is not configured on this server", 503)
+    video = await _load_video(video_id)
+    if not _can_view(video, user["user_uid"]):
+        return user, None, _err("not_found", "video not found", 404)
+    return user, video, None
+
+
+async def _session_ctx(request: Request, session_id: str):
+    """-> (user, session, video, error_response). The video of the session must still be viewable."""
+    user = get_current_user(request)
+    if not user:
+        return None, None, None, _err("login_required", "please log in", 401)
+    if not ytd.is_enabled():
+        return user, None, None, _err("disabled", "Ask question is not configured on this server", 503)
+    try:
+        sess = await ytd.get_session(user["user_uid"], session_id)
+    except ytd.YTDescError as e:
+        return user, None, None, _ytd_err(e)
+    video = await _load_video(sess["video_id"])
+    if not _can_view(video, user["user_uid"]):
+        return user, None, None, _err("not_found", "video not found", 404)
+    return user, sess, video, None
+
+
+# ------------------------------------------------------------------ page
+
+@router.get("/ask", response_class=HTMLResponse)
+async def ask_page(request: Request, v: str = "") -> Any:
+    user = get_current_user(request)
+    if not user:
+        return RedirectResponse("/auth/login", status_code=302)
+    video = await _load_video(v) if v else None
+    if not _can_view(video, user["user_uid"]):
+        return HTMLResponse("Video not found", status_code=404)
+    return templates.TemplateResponse(
+        "ask.html",
+        {
+            "request": request,
+            "current_user": user,
+            "video_id": v,
+            "video_title": video.get("title") or v,
+            "is_owner": str(video.get("author_uid")) == user["user_uid"],
+            "csrf_token": read_cookie_token(request, settings),
+            "brand_logo_url": settings.BRAND_LOGO_URL,
+            "brand_tagline": settings.BRAND_TAGLINE,
+            "favicon_url": settings.FAVICON_URL,
+            "apple_touch_icon_url": settings.APPLE_TOUCH_ICON_URL,
+            "static_version": request.app.state.static_version,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# ------------------------------------------------------------------ state / sessions
+
+@router.get("/ask/api/state")
+async def ask_state(request: Request, v: str = "") -> Any:
+    user, video, err = await _ctx(request, v)
+    if err:
+        return err
+    storage: StorageClient = request.app.state.storage
+    rel = video["storage_path"]
+    out: Dict[str, Any] = {"ok": True, "video_id": v, "is_owner": str(video.get("author_uid")) == user["user_uid"]}
+    try:
+        manifest = await ydesc.read_manifest(storage, rel)
+        out["description"] = {"present": manifest is not None, "ready": bool(manifest and manifest.get("status") == "ready"),
+                              "generator": (manifest or {}).get("generator", "")}
+        out["can_make_demo"] = bool(out["is_owner"]) and await storage.exists(f"{rel.strip('/')}/captions/captions.vtt")
+        if out["description"]["ready"]:
+            out["models"] = await ytd.list_models()
+            out["sessions"] = await ytd.list_sessions(user["user_uid"], v)
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/ask/api/demo")
+async def ask_make_demo(request: Request) -> Any:
+    """PROTOTYPE: owner builds a simple description from the captions."""
+    if not await _csrf_ok(request):
+        return _err("csrf", "csrf token is invalid", 403)
+    body = await request.json()
+    user, video, err = await _ctx(request, str(body.get("v") or ""))
+    if err:
+        return err
+    if str(video.get("author_uid")) != user["user_uid"]:
+        return _err("forbidden", "only the owner can do it", 403)
+    try:
+        res = await ydesc.write_demo_description(request.app.state.storage, video["storage_path"], video)
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    return {"ok": True, **res}
+
+
+@router.post("/ask/api/sessions")
+async def ask_create_session(request: Request) -> Any:
+    if not await _csrf_ok(request):
+        return _err("csrf", "csrf token is invalid", 403)
+    body = await request.json()
+    v = str(body.get("v") or "")
+    user, video, err = await _ctx(request, v)
+    if err:
+        return err
+    try:
+        h = await ydesc.ensure_uploaded(request.app.state.storage, video["storage_path"], v)
+        sess = await ytd.create_session(user["user_uid"], v, h, str(body.get("model") or ""), str(body.get("title") or ""))
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    return {"ok": True, "session": sess}
+
+
+@router.get("/ask/api/sessions/{session_id}/history")
+async def ask_history(request: Request, session_id: str) -> Any:
+    user, sess, video, err = await _session_ctx(request, session_id)
+    if err:
+        return err
+    try:
+        msgs = await ytd.get_history(user["user_uid"], session_id)
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    return JSONResponse({"ok": True, "session": sess, "messages": msgs}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/ask/api/sessions/{session_id}/delete")
+async def ask_delete_session(request: Request, session_id: str) -> Any:
+    if not await _csrf_ok(request):
+        return _err("csrf", "csrf token is invalid", 403)
+    user = get_current_user(request)
+    if not user:
+        return _err("login_required", "please log in", 401)
+    try:
+        n = await ytd.delete_session(user["user_uid"], session_id)
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    return {"ok": True, "deleted": n}
+
+
+# ------------------------------------------------------------------ chat (NDJSON stream)
+
+@router.post("/ask/api/sessions/{session_id}/send")
+async def ask_send(request: Request, session_id: str) -> Any:
+    if not await _csrf_ok(request):
+        return _err("csrf", "csrf token is invalid", 403)
+    user, sess, video, err = await _session_ctx(request, session_id)
+    if err:
+        return err
+    body = await request.json()
+    text = str(body.get("text") or "").strip()
+    file_ids = [str(x) for x in (body.get("file_ids") or []) if str(x)]
+    if not text and not file_ids:
+        return _err("invalid", "empty message", 400)
+    if len(text) > _MAX_TEXT:
+        return _err("limit", "message is too long", 400)
+
+    async def gen() -> AsyncIterator[bytes]:
+        async for ev in ytd.send_message(user["user_uid"], session_id, text, file_ids):
+            yield (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+# ------------------------------------------------------------------ files / export
+
+@router.post("/ask/api/sessions/{session_id}/files")
+async def ask_put_file(request: Request, session_id: str, file: UploadFile = File(...)) -> Any:
+    if not await _csrf_ok(request):
+        return _err("csrf", "csrf token is invalid", 403)
+    user, sess, video, err = await _session_ctx(request, session_id)
+    if err:
+        return err
+
+    async def chunks() -> AsyncIterator[bytes]:
+        while True:
+            b = await file.read(_CHUNK)
+            if not b:
+                break
+            yield b
+
+    try:
+        info = await ytd.put_file(user["user_uid"], session_id, file.filename or "file", file.content_type or "", chunks())
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    return {"ok": True, "file": info}
+
+
+@router.get("/ask/api/sessions/{session_id}/files/{file_id}")
+async def ask_get_file(request: Request, session_id: str, file_id: str) -> Any:
+    user, sess, video, err = await _session_ctx(request, session_id)
+    if err:
+        return err
+    it = ytd.get_file(user["user_uid"], session_id, file_id).__aiter__()
+    try:
+        kind, info = await it.__anext__()
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    except StopAsyncIteration:
+        return _err("not_found", "file not found", 404)
+
+    async def body() -> AsyncIterator[bytes]:
+        async for k, d in it:
+            if k == "data":
+                yield d
+
+    name = info.get("name") or "file"
+    ctype = info.get("content_type") or "application/octet-stream"
+    # never render user content inline in our origin: always a download
+    return StreamingResponse(body(), media_type=ctype, headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name),
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
+
+
+@router.get("/ask/api/sessions/{session_id}/export")
+async def ask_export(request: Request, session_id: str) -> Any:
+    user, sess, video, err = await _session_ctx(request, session_id)
+    if err:
+        return err
+    it = ytd.export_session(user["user_uid"], session_id).__aiter__()
+    try:
+        kind, name = await it.__anext__()
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    except StopAsyncIteration:
+        return _err("not_found", "session not found", 404)
+
+    async def body() -> AsyncIterator[bytes]:
+        async for k, d in it:
+            if k == "data":
+                yield d
+
+    return StreamingResponse(body(), media_type="application/zip", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(str(name)), "Cache-Control": "private, no-store"})

@@ -1,0 +1,344 @@
+(function () {
+  'use strict';
+
+  var root = document.getElementById('ask-root');
+  if (!root) return;
+  var VIDEO = root.getAttribute('data-video-id');
+  var IS_OWNER = root.getAttribute('data-is-owner') === '1';
+  var BASE = '/ask/api';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var elStatus = $('ask-status'), elNoDesc = $('ask-nodesc'), elDemoWrap = $('ask-demo-wrap'), elDemoBtn = $('ask-demo-btn');
+  var elMain = $('ask-main'), elSessions = $('ask-sessions'), elModelWrap = $('ask-model-wrap'), elModel = $('ask-model');
+  var elNew = $('ask-new'), elExport = $('ask-export'), elDelete = $('ask-delete');
+  var elLog = $('ask-log'), elInput = $('ask-input'), elFile = $('ask-file'), elChips = $('ask-chips');
+  var elSend = $('ask-send'), elStop = $('ask-stop');
+
+  var session = null;      // current session object
+  var attached = [];       // [{file_id, name}]
+  var busy = false;
+  var abortCtl = null;
+
+  // fetch() is patched globally (csrf_fetch.js) and adds the CSRF header itself
+  function api(path, opts) {
+    opts = opts || {};
+    return fetch(BASE + path, opts).then(function (r) {
+      return r.json().catch(function () { return { ok: false, error: 'bad_response', message: 'HTTP ' + r.status }; })
+        .then(function (j) { j._http = r.status; return j; });
+    });
+  }
+  function post(path, obj) {
+    return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(obj || {}) });
+  }
+
+  function setStatus(text, isErr) {
+    elStatus.textContent = text || '';
+    elStatus.className = 'ask-status' + (isErr ? ' err' : '');
+  }
+  function errText(j) { return (j && (j.message || j.error)) || 'error'; }
+
+  // ---------- rendering ----------
+  var TC_RE = /\[(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)\]/g;
+
+  function tcSeconds(m) {
+    return (m[1] ? parseInt(m[1], 10) * 3600 : 0) + parseInt(m[2], 10) * 60 + parseInt(m[3], 10);
+  }
+
+  // text -> DOM: [mm:ss] become links to the video at that moment; everything else stays plain text
+  function renderText(container, text, invalid) {
+    invalid = invalid || [];
+    var last = 0, m;
+    TC_RE.lastIndex = 0;
+    while ((m = TC_RE.exec(text)) !== null) {
+      if (m.index > last) container.appendChild(document.createTextNode(text.slice(last, m.index)));
+      var sec = tcSeconds(m);
+      if (invalid.indexOf(sec) >= 0) {
+        var bad = document.createElement('span');
+        bad.className = 'tc-bad';
+        bad.title = 'This time is beyond the video length';
+        bad.textContent = m[0];
+        container.appendChild(bad);
+      } else {
+        var a = document.createElement('a');
+        a.className = 'tc';
+        a.href = '/watch?v=' + encodeURIComponent(VIDEO) + '&t=' + sec;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.textContent = m[0];
+        container.appendChild(a);
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) container.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  function fileUrl(fid) {
+    return BASE + '/sessions/' + encodeURIComponent(session.session_id) + '/files/' + encodeURIComponent(fid);
+  }
+
+  function addMessage(role, parts, meta) {
+    var wrap = document.createElement('div');
+    wrap.className = 'ask-msg ' + role;
+    var bubble = document.createElement('div');
+    bubble.className = 'bubble';
+    var invalid = (meta && meta.invalid_timecodes) || [];
+    (parts || []).forEach(function (p) {
+      if (p.type === 'text') {
+        var span = document.createElement('span');
+        renderText(span, p.text || '', invalid);
+        bubble.appendChild(span);
+      } else if (p.type === 'attachment') {
+        var a = document.createElement('a');
+        a.className = 'att';
+        a.href = fileUrl(p.file_id);
+        a.textContent = '📎 ' + (p.name || 'file');
+        bubble.appendChild(a);
+      }
+    });
+    wrap.appendChild(bubble);
+    elLog.appendChild(wrap);
+    elLog.scrollTop = elLog.scrollHeight;
+    return bubble;
+  }
+
+  function addError(text) {
+    var wrap = document.createElement('div');
+    wrap.className = 'ask-msg error';
+    var b = document.createElement('div');
+    b.className = 'bubble';
+    b.textContent = text;
+    wrap.appendChild(b);
+    elLog.appendChild(wrap);
+    elLog.scrollTop = elLog.scrollHeight;
+  }
+
+  function setBusy(v) {
+    busy = v;
+    elSend.disabled = v;
+    elStop.hidden = !v;
+    elInput.disabled = v;
+  }
+
+  function renderChips() {
+    elChips.textContent = '';
+    attached.forEach(function (f, i) {
+      var c = document.createElement('span');
+      c.className = 'ask-chip';
+      c.textContent = '📎 ' + f.name;
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.textContent = '×';
+      x.title = 'Remove';
+      x.onclick = function () { attached.splice(i, 1); renderChips(); };
+      c.appendChild(x);
+      elChips.appendChild(c);
+    });
+  }
+
+  // ---------- sessions ----------
+  function fillSessions(list, selectId) {
+    elSessions.textContent = '';
+    list.forEach(function (s) {
+      var o = document.createElement('option');
+      o.value = s.session_id;
+      var when = (s.updated_at || s.created_at || '').replace('T', ' ').replace('Z', '').slice(0, 16);
+      o.textContent = (s.title ? s.title + ' - ' : '') + when + ' (' + s.message_count + ')';
+      elSessions.appendChild(o);
+    });
+    if (selectId) elSessions.value = selectId;
+  }
+
+  function showSessionControls() {
+    var has = !!session;
+    elExport.hidden = !has;
+    elDelete.hidden = !has;
+    if (has) elExport.href = BASE + '/sessions/' + encodeURIComponent(session.session_id) + '/export';
+  }
+
+  function openSession(sid) {
+    elLog.textContent = '';
+    attached = []; renderChips();
+    if (!sid) { session = null; showSessionControls(); return Promise.resolve(); }
+    return api('/sessions/' + encodeURIComponent(sid) + '/history').then(function (j) {
+      if (!j.ok) { setStatus(errText(j), true); return; }
+      session = j.session;
+      showSessionControls();
+      (j.messages || []).forEach(function (m) { addMessage(m.role, m.parts, m.meta); });
+      setStatus('');
+    });
+  }
+
+  function newSession() {
+    setStatus('Creating chat...');
+    return post('/sessions', { v: VIDEO, model: elModel.value || '' }).then(function (j) {
+      if (!j.ok) { setStatus(errText(j), true); return null; }
+      session = j.session;
+      var opt = document.createElement('option');
+      opt.value = session.session_id;
+      opt.textContent = 'New chat';
+      elSessions.insertBefore(opt, elSessions.firstChild);
+      elSessions.value = session.session_id;
+      elLog.textContent = '';
+      showSessionControls();
+      setStatus('');
+      return session;
+    });
+  }
+
+  // ---------- sending ----------
+  function send() {
+    if (busy) return;
+    var text = elInput.value.trim();
+    if (!text && !attached.length) return;
+    var go = session ? Promise.resolve(session) : newSession();
+    go.then(function (s) {
+      if (!s) return;
+      var parts = [];
+      if (text) parts.push({ type: 'text', text: text });
+      attached.forEach(function (f) { parts.push({ type: 'attachment', file_id: f.file_id, name: f.name }); });
+      addMessage('user', parts);
+      var ids = attached.map(function (f) { return f.file_id; });
+      elInput.value = ''; attached = []; renderChips();
+      setBusy(true);
+      var bubble = null, acc = '';
+      abortCtl = new AbortController();
+
+      fetch(BASE + '/sessions/' + encodeURIComponent(s.session_id) + '/send', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text, file_ids: ids }), signal: abortCtl.signal
+      }).then(function (resp) {
+        if (!resp.ok || !resp.body) {
+          return resp.json().catch(function () { return {}; }).then(function (j) { throw new Error(errText(j) || ('HTTP ' + resp.status)); });
+        }
+        var reader = resp.body.getReader(), dec = new TextDecoder('utf-8'), buf = '';
+        function handle(ev) {
+          if (ev.type === 'queued') {
+            setStatus(ev.ahead > 0 ? 'Waiting in queue (' + ev.ahead + ' ahead)...' : 'Waiting...');
+          } else if (ev.type === 'started') {
+            setStatus('');
+            bubble = addMessage('assistant', []);
+            bubble.classList.add('ask-typing');
+          } else if (ev.type === 'delta') {
+            if (!bubble) { bubble = addMessage('assistant', []); bubble.classList.add('ask-typing'); }
+            acc += ev.text;
+            bubble.textContent = '';
+            renderText(bubble, acc, []);
+            elLog.scrollTop = elLog.scrollHeight;
+          } else if (ev.type === 'done') {
+            if (bubble) {
+              bubble.classList.remove('ask-typing');
+              bubble.textContent = '';
+              renderText(bubble, acc, ev.invalid_timecodes || []);
+            }
+          } else if (ev.type === 'error') {
+            if (bubble) bubble.classList.remove('ask-typing');
+            addError(ev.message || ev.code || 'error');
+          }
+        }
+        function pump() {
+          return reader.read().then(function (r) {
+            if (r.done) return;
+            buf += dec.decode(r.value, { stream: true });
+            var nl;
+            while ((nl = buf.indexOf('\n')) >= 0) {
+              var line = buf.slice(0, nl).trim();
+              buf = buf.slice(nl + 1);
+              if (line) { try { handle(JSON.parse(line)); } catch (e) { /* ignore a broken line */ } }
+            }
+            return pump();
+          });
+        }
+        return pump();
+      }).catch(function (e) {
+        if (e && e.name === 'AbortError') return;
+        addError(String(e && e.message || e));
+      }).then(function () {
+        if (bubble) bubble.classList.remove('ask-typing');
+        setBusy(false);
+        abortCtl = null;
+        setStatus('');
+        elInput.focus();
+      });
+    });
+  }
+
+  function uploadFile(file) {
+    var go = session ? Promise.resolve(session) : newSession();
+    return go.then(function (s) {
+      if (!s) return;
+      setStatus('Uploading ' + file.name + '...');
+      var fd = new FormData();
+      fd.append('file', file, file.name);
+      return api('/sessions/' + encodeURIComponent(s.session_id) + '/files', { method: 'POST', body: fd }).then(function (j) {
+        if (!j.ok) { setStatus(errText(j), true); return; }
+        attached.push({ file_id: j.file.file_id, name: j.file.name });
+        renderChips();
+        setStatus('');
+      });
+    });
+  }
+
+  // ---------- init ----------
+  function init() {
+    api('/state?v=' + encodeURIComponent(VIDEO)).then(function (j) {
+      if (!j.ok) { setStatus(errText(j), true); return; }
+      setStatus('');
+      if (!j.description || !j.description.ready) {
+        elNoDesc.hidden = false;
+        elMain.hidden = true;
+        elDemoWrap.hidden = !(IS_OWNER && j.can_make_demo);
+        return;
+      }
+      elNoDesc.hidden = true;
+      elMain.hidden = false;
+
+      var models = (j.models && j.models.models) || [];
+      if (models.length > 1) {
+        elModelWrap.hidden = false;
+        models.forEach(function (m) {
+          var o = document.createElement('option');
+          o.value = m.id; o.textContent = m.title || m.id;
+          if (m.is_default) o.selected = true;
+          elModel.appendChild(o);
+        });
+      }
+      var list = j.sessions || [];
+      fillSessions(list, list.length ? list[0].session_id : '');
+      if (list.length) openSession(list[0].session_id);
+    });
+  }
+
+  elDemoBtn.addEventListener('click', function () {
+    elDemoBtn.disabled = true;
+    setStatus('Building description...');
+    post('/demo', { v: VIDEO }).then(function (j) {
+      elDemoBtn.disabled = false;
+      if (!j.ok) { setStatus(errText(j), true); return; }
+      init();
+    });
+  });
+  elNew.addEventListener('click', function () { if (!busy) { session = null; openSession(''); newSession(); } });
+  elSessions.addEventListener('change', function () { if (!busy) openSession(elSessions.value); });
+  elDelete.addEventListener('click', function () {
+    if (busy || !session || !window.confirm('Delete this chat with all its files?')) return;
+    post('/sessions/' + encodeURIComponent(session.session_id) + '/delete').then(function (j) {
+      if (!j.ok) { setStatus(errText(j), true); return; }
+      var sid = session.session_id;
+      Array.prototype.slice.call(elSessions.options).forEach(function (o) { if (o.value === sid) elSessions.removeChild(o); });
+      session = null;
+      openSession(elSessions.value || '');
+    });
+  });
+  elSend.addEventListener('click', send);
+  elStop.addEventListener('click', function () { if (abortCtl) abortCtl.abort(); });
+  elInput.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
+  });
+  elFile.addEventListener('change', function () {
+    var f = elFile.files && elFile.files[0];
+    elFile.value = '';
+    if (f) uploadFile(f);
+  });
+
+  init();
+})();

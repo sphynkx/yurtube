@@ -144,6 +144,15 @@ async def _bg_cleanup_after_delete(storage_client: StorageClient, storage_rel: s
         await storage_client.remove(storage_rel, recursive=True)
         print(f"[DEBUG] Cleanup successfully completed for video folder: {storage_rel}")
 
+        # "Ask question" chats of this video (and the cached description) live in the ytdesc service
+        try:
+            from services.ytdesc import ytdesc_client_srv as _ytdesc
+            if _ytdesc.is_enabled():
+                n_sessions = await _ytdesc.delete_sessions(video_id=video_id, drop_description=True)
+                print(f"[DEBUG] ytdesc: removed {n_sessions} chat session(s) of video_id={video_id}")
+        except Exception as e:
+            print(f"[ERROR] ytdesc cleanup failed for video_id={video_id}: {e}")
+
         print(f"[DEBUG] Deleting index for video_id={video_id}")
         await _bg_delete_index(video_id)
         print(f"[DEBUG] Index deletion completed for video_id={video_id}")

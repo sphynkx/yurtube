@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block content %}
+<link rel="stylesheet" href="/static/css/ask.css?v={{ static_version }}">
+
+<div class="ask-page" id="ask-root" data-video-id="{{ video_id }}" data-is-owner="{{ 1 if is_owner else 0 }}">
+  <div class="ask-top">
+    <h1 class="ask-title">Ask about the video</h1>
+    <a class="ask-back" href="/watch?v={{ video_id }}">&larr; {{ video_title }}</a>
+  </div>
+  <div class="ask-proto-note">Prototype page. The final "Ask question" block will live next to the player.</div>
+
+  <div id="ask-status" class="ask-status">Loading...</div>
+
+  <section id="ask-nodesc" class="ask-box" hidden>
+    <p>This video has no description yet, so there is nothing to ask about.</p>
+    <div id="ask-demo-wrap" hidden>
+      <p class="ask-hint">As the owner you can build a simple <b>prototype</b> description from the captions (transcript with timecodes).</p>
+      <button id="ask-demo-btn" type="button">Build prototype description</button>
+    </div>
+  </section>
+
+  <section id="ask-main" hidden>
+    <div class="ask-toolbar">
+      <label>Chat:
+        <select id="ask-sessions"></select>
+      </label>
+      <label id="ask-model-wrap" hidden>Model:
+        <select id="ask-model"></select>
+      </label>
+      <button id="ask-new" type="button">New chat</button>
+      <a id="ask-export" class="ask-btn-link" href="#" hidden>Download archive</a>
+      <button id="ask-delete" type="button" hidden>Delete chat</button>
+    </div>
+
+    <div id="ask-log" class="ask-log" aria-live="polite"></div>
+
+    <div class="ask-composer">
+      <div id="ask-chips" class="ask-chips"></div>
+      <textarea id="ask-input" rows="3" maxlength="8000" placeholder="Ask a question about this video..."></textarea>
+      <div class="ask-actions">
+        <label class="ask-attach" title="Attach a file (text files are shown to the model)">
+          <input id="ask-file" type="file" hidden> Attach file
+        </label>
+        <span class="ask-warn">AI can make mistakes. Check important facts using the timecodes.</span>
+        <button id="ask-stop" type="button" hidden>Stop</button>
+        <button id="ask-send" type="button">Send</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script src="/static/js/ask.js?v={{ static_version }}"></script>
+{% endblock %}
