@@ -101,6 +101,22 @@ function mountOne(host, tpl, PLAYER_BASE) {
   if (spritesVtt) root.setAttribute('data-sprites-vtt', spritesVtt);
   video.setAttribute('playsinline', '');
 
+  // Original caption track goes first so that it is the default (index 0);
+  // translations follow and become active only when the user picks them.
+  if (captionVtt) {
+    try {
+      const ctr = document.createElement('track');
+      ctr.setAttribute('kind', 'subtitles');
+      ctr.setAttribute('src', captionVtt);
+      ctr.setAttribute('srclang', captionLang || 'auto');
+      ctr.setAttribute('label', captionLang || 'Original');
+      ctr.setAttribute('default', '');
+      video.appendChild(ctr);
+    } catch (e) {
+      d('caption track append failed', e);
+    }
+  }
+
   if (Array.isArray(subs)) {
     subs.forEach(function (t) {
       if (!t || !t.src) return;
@@ -116,19 +132,6 @@ function mountOne(host, tpl, PLAYER_BASE) {
   }
 
   const ccBtn = root.querySelector('.yrp-subtitles');
-  if (captionVtt) {
-    try {
-      const ctr = document.createElement('track');
-      ctr.setAttribute('kind', 'subtitles');
-      ctr.setAttribute('src', captionVtt);
-      ctr.setAttribute('srclang', captionLang || 'auto');
-      ctr.setAttribute('label', captionLang || 'Original');
-      ctr.setAttribute('default', '');
-      video.appendChild(ctr);
-    } catch (e) {
-      d('caption track append failed', e);
-    }
-  }
 
   try { video.load(); d('video.load() called', { src: videoSrc }); } catch (e) { d('video.load() error', e); }
   installFallbackGuards(video, source, d);

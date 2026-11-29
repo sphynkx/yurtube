@@ -105,19 +105,8 @@ function mountOne(host, tpl, BASE) {
   if (spritesVtt) root.setAttribute('data-sprites-vtt', spritesVtt);
   video.setAttribute('playsinline', '');
 
-  if (Array.isArray(subs)) {
-    subs.forEach(function (t) {
-      if (!t || !t.src) return;
-      const tr = document.createElement('track');
-      tr.setAttribute('kind', 'captions');
-      if (t.srclang) tr.setAttribute('srclang', String(t.srclang));
-      if (t.label) tr.setAttribute('label', String(t.label));
-      tr.setAttribute('src', String(t.src));
-      if (t.default) tr.setAttribute('default', '');
-      video.appendChild(tr);
-    });
-  }
-
+  // Original caption track goes first so that it is the default (index 0);
+  // translations follow and become active only when the user picks them.
   if (captionVtt) {
     try {
       const ctr = document.createElement('track');
@@ -131,6 +120,20 @@ function mountOne(host, tpl, BASE) {
       d('caption append failed', e);
     }
   }
+
+  if (Array.isArray(subs)) {
+    subs.forEach(function (t) {
+      if (!t || !t.src) return;
+      const tr = document.createElement('track');
+      tr.setAttribute('kind', 'captions');
+      if (t.srclang) tr.setAttribute('srclang', String(t.srclang));
+      if (t.label) tr.setAttribute('label', String(t.label));
+      tr.setAttribute('src', String(t.src));
+      if (t.default) tr.setAttribute('default', '');
+      video.appendChild(tr);
+    });
+  }
+
 
   try {
     video.load();
