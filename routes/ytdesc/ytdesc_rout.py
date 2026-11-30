@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import tempfile
 from typing import Any, AsyncIterator, Dict, List, Optional
 from urllib.parse import quote
 
@@ -231,6 +232,37 @@ async def ask_send(request: Request, session_id: str) -> Any:
 
 # ------------------------------------------------------------------ files / export
 
+
+async def _collect(it) -> Any:
+    """
+    Reads the whole ("data", bytes) stream of a gRPC download into a temp file INSIDE the request task and
+    returns (file object at position 0, size). Errors of the remote service are raised here, so the browser
+    gets a normal error response instead of a silently truncated download.
+    """
+    tmp = tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024)
+    size = 0
+    try:
+        async for k, d in it:
+            if k == "data":
+                tmp.write(d)
+                size += len(d)
+    except Exception:
+        tmp.close()
+        raise
+    tmp.seek(0)
+    return tmp, size
+
+
+async def _file_chunks(tmp) -> AsyncIterator[bytes]:
+    try:
+        while True:
+            b = tmp.read(_CHUNK)
+            if not b:
+                break
+            yield b
+    finally:
+        tmp.close()
+
 @router.post("/ask/api/sessions/{session_id}/files")
 async def ask_put_file(request: Request, session_id: str, file: UploadFile = File(...)) -> Any:
     if not await _csrf_ok(request):
@@ -266,16 +298,19 @@ async def ask_get_file(request: Request, session_id: str, file_id: str) -> Any:
     except StopAsyncIteration:
         return _err("not_found", "file not found", 404)
 
-    async def body() -> AsyncIterator[bytes]:
-        async for k, d in it:
-            if k == "data":
-                yield d
+    try:
+        tmp, size = await _collect(it)
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    except Exception:
+        log.exception("file download failed: session=%s file=%s", session_id, file_id)
+        return _err("download_failed", "download failed", 502)
 
     name = info.get("name") or "file"
     ctype = info.get("content_type") or "application/octet-stream"
     # never render user content inline in our origin: always a download
-    return StreamingResponse(body(), media_type=ctype, headers={
-        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name),
+    return StreamingResponse(_file_chunks(tmp), media_type=ctype, headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name), "Content-Length": str(size),
         "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
 
 
@@ -292,10 +327,14 @@ async def ask_export(request: Request, session_id: str) -> Any:
     except StopAsyncIteration:
         return _err("not_found", "session not found", 404)
 
-    async def body() -> AsyncIterator[bytes]:
-        async for k, d in it:
-            if k == "data":
-                yield d
-
-    return StreamingResponse(body(), media_type="application/zip", headers={
-        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(str(name)), "Cache-Control": "private, no-store"})
+    try:
+        tmp, size = await _collect(it)
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    except Exception:
+        log.exception("export failed: session=%s", session_id)
+        return _err("export_failed", "export failed", 502)
+    log.info("export session=%s: %d bytes", session_id, size)
+    return StreamingResponse(_file_chunks(tmp), media_type="application/zip", headers={
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(str(name)), "Content-Length": str(size),
+        "Cache-Control": "private, no-store"})
