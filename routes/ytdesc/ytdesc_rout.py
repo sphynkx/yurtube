@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import tempfile
 from typing import Any, AsyncIterator, Dict, List, Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request, UploadFile, File
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from fastapi.templating import Jinja2Templates
 
 from config.config import settings
@@ -236,32 +238,35 @@ async def ask_send(request: Request, session_id: str) -> Any:
 async def _collect(it) -> Any:
     """
     Reads the whole ("data", bytes) stream of a gRPC download into a temp file INSIDE the request task and
-    returns (file object at position 0, size). Errors of the remote service are raised here, so the browser
-    gets a normal error response instead of a silently truncated download.
+    returns (path, size). Errors of the remote service are raised here, so the browser gets a normal error
+    response instead of a silently truncated download.
     """
-    tmp = tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024)
+    fd, path = tempfile.mkstemp(prefix="ytdesc_dl_")
     size = 0
     try:
-        async for k, d in it:
-            if k == "data":
-                tmp.write(d)
-                size += len(d)
+        with os.fdopen(fd, "wb") as f:
+            async for k, d in it:
+                if k == "data":
+                    f.write(d)
+                    size += len(d)
     except Exception:
-        tmp.close()
+        _rm(path)
         raise
-    tmp.seek(0)
-    return tmp, size
+    return path, size
 
 
-async def _file_chunks(tmp) -> AsyncIterator[bytes]:
+def _rm(path: str) -> None:
     try:
-        while True:
-            b = tmp.read(_CHUNK)
-            if not b:
-                break
-            yield b
-    finally:
-        tmp.close()
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _download(path: str, media_type: str, name: str, extra: Optional[Dict[str, str]] = None) -> FileResponse:
+    headers = {"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name), "Cache-Control": "private, no-store"}
+    headers.update(extra or {})
+    return FileResponse(path, media_type=media_type, headers=headers, background=BackgroundTask(_rm, path))
+
 
 @router.post("/ask/api/sessions/{session_id}/files")
 async def ask_put_file(request: Request, session_id: str, file: UploadFile = File(...)) -> Any:
@@ -299,7 +304,7 @@ async def ask_get_file(request: Request, session_id: str, file_id: str) -> Any:
         return _err("not_found", "file not found", 404)
 
     try:
-        tmp, size = await _collect(it)
+        path, size = await _collect(it)
     except ytd.YTDescError as e:
         return _ytd_err(e)
     except Exception:
@@ -309,9 +314,7 @@ async def ask_get_file(request: Request, session_id: str, file_id: str) -> Any:
     name = info.get("name") or "file"
     ctype = info.get("content_type") or "application/octet-stream"
     # never render user content inline in our origin: always a download
-    return StreamingResponse(_file_chunks(tmp), media_type=ctype, headers={
-        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name), "Content-Length": str(size),
-        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
+    return _download(path, ctype, name, {"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/ask/api/sessions/{session_id}/export")
@@ -328,13 +331,11 @@ async def ask_export(request: Request, session_id: str) -> Any:
         return _err("not_found", "session not found", 404)
 
     try:
-        tmp, size = await _collect(it)
+        path, size = await _collect(it)
     except ytd.YTDescError as e:
         return _ytd_err(e)
     except Exception:
         log.exception("export failed: session=%s", session_id)
         return _err("export_failed", "export failed", 502)
     log.info("export session=%s: %d bytes", session_id, size)
-    return StreamingResponse(_file_chunks(tmp), media_type="application/zip", headers={
-        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(str(name)), "Content-Length": str(size),
-        "Cache-Control": "private, no-store"})
+    return _download(path, "application/zip", str(name))
