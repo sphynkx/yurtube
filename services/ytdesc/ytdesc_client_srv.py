@@ -339,3 +339,40 @@ async def send_message(user_uid: str, session_id: str, text: str, file_ids: List
             return
         w = _wrap(e)
         yield {"type": "error", "code": w.code, "message": w.message}
+
+
+async def generate_description(video_id: str, title: str, author_description: str, lang: str, duration_sec: float,
+                               files: List[Tuple[str, bytes]], model: str = "") -> AsyncIterator[Dict[str, Any]]:
+    """
+    Asks the service to generate the description from the given input files [(path, bytes)].
+    Yields dicts: queued / progress / chunk (filename, data) / done / error.
+    """
+    req = pb.GenerateDescriptionRequest(
+        video_id=video_id, title=title or "", author_description=author_description or "", lang=lang or "",
+        duration_sec=float(duration_sec or 0), model=model or "",
+        files=[pb.InputFile(path=p, data=d) for p, d in files])
+    try:
+        async with _Conn() as (stub, md):
+            call = stub.GenerateDescription(req, metadata=md)   # no deadline: a long video takes minutes
+            try:
+                async for ev in call:
+                    k = ev.WhichOneof("event")
+                    if k == "queued":
+                        yield {"type": "queued", "ahead": ev.queued.ahead}
+                    elif k == "progress":
+                        p = ev.progress
+                        yield {"type": "progress", "stage": p.stage, "done": p.done, "total": p.total, "message": p.message}
+                    elif k == "chunk":
+                        yield {"type": "chunk", "filename": ev.chunk.filename, "data": ev.chunk.data}
+                    elif k == "done":
+                        yield {"type": "done", "files": ev.done.files, "windows": ev.done.windows,
+                               "model": ev.done.model, "seconds": ev.done.seconds}
+                    elif k == "error":
+                        yield {"type": "error", "code": ev.error.code, "message": ev.error.message}
+            finally:
+                call.cancel()   # browser went away: stop the job on the service
+    except grpc.aio.AioRpcError as e:
+        if e.code() == grpc.StatusCode.CANCELLED:
+            return
+        w = _wrap(e)
+        yield {"type": "error", "code": w.code, "message": w.message}

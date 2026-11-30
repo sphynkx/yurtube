@@ -253,12 +253,58 @@ message ExportChunk {
   bytes data = 2;
 }
 
+// ---------------------------------------------------------------- description generation
+// The ENGINE is the primary side: it prepares the inputs (captions/transcript, speakers...), makes the call,
+// receives the generated files packed into a zip and puts them into the video's description/ folder itself.
+// The service keeps no copy: after that the engine uploads the folder with PutDescription as usual.
+
+message InputFile {
+  string path = 1;                     // "transcript.vtt"
+  bytes data = 2;
+}
+message GenerateDescriptionRequest {
+  string video_id = 1;
+  string title = 2;
+  string author_description = 3;      // text written by the video author
+  string lang = 4;                     // language of speech, if known
+  double duration_sec = 5;
+  string model = 6;                    // empty = service default for generation
+  repeated InputFile files = 7;
+}
+message GenQueued { int32 ahead = 1; }
+message GenProgress {
+  string stage = 1;                    // "transcript" | "windows" | "summary" | "pack"
+  int32 done = 2;
+  int32 total = 3;
+  string message = 4;
+}
+message GenResultChunk {
+  string filename = 1;                 // first chunk only: "description.zip"
+  bytes data = 2;
+}
+message GenDone {
+  int32 files = 1;
+  int32 windows = 2;
+  string model = 3;
+  double seconds = 4;
+}
+message GenerateEvent {
+  oneof event {
+    GenQueued queued = 1;
+    GenProgress progress = 2;
+    GenResultChunk chunk = 3;
+    GenDone done = 4;
+    ChatError error = 5;
+  }
+}
+
 service Ask {
   rpc ListModels (ListModelsRequest) returns (ListModelsResponse);
 
   rpc HasDescription (HasDescriptionRequest) returns (HasDescriptionResponse);
   rpc PutDescription (stream PutDescriptionMessage) returns (PutDescriptionResponse);
   rpc DropDescription (DropDescriptionRequest) returns (DropDescriptionResponse);
+  rpc GenerateDescription (GenerateDescriptionRequest) returns (stream GenerateEvent);
 
   rpc CreateSession (CreateSessionRequest) returns (Session);
   rpc GetSession (GetSessionRequest) returns (Session);

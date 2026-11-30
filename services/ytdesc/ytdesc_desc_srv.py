@@ -2,7 +2,8 @@
 Work with the video's description/ folder in the storage:
   - read manifest, compute the tree hash (same algorithm as in the ytdesc service),
   - upload the folder to the service when it is not cached there,
-  - PROTOTYPE generator: build a simple description from captions.vtt (until the real generator exists).
+  - generate(): the real generator - sends captions to the service, receives a zip and unpacks it into description/,
+  - PROTOTYPE generator: build a simple description from captions.vtt (kept as a fallback).
 
 Tree hash (must match ytdesc/utils/hash_ut.py):
   line(path) = f"{path}\\0{sha256_hex(file bytes)}\\n"; tree_hash = sha256_hex(concatenation of the sorted lines).
@@ -12,9 +13,11 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import io
 import json
 import os
 import re
+import zipfile
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from services.ytdesc import ytdesc_client_srv as client
@@ -244,3 +247,87 @@ async def write_demo_description(storage, storage_rel: str, video: Dict[str, Any
     for name in ("summary.md", "timeline.md", "manifest.json"):   # manifest.json last: it marks the folder as ready
         await _write_bytes(storage, os.path.join(base, name), files[name])
     return {"files": list(files), "duration_sec": json.loads(files["manifest.json"])["duration_sec"]}
+
+
+# ------------------------------------------------------------------ real generator (done by the service)
+
+_NAME_OK = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,100}(/[A-Za-z0-9_][A-Za-z0-9_.\-]{0,100}){0,3}$")
+_EXT_OK = {".md", ".txt", ".vtt", ".json"}
+_MAX_UNPACK_FILES = 200
+_MAX_UNPACK_BYTES = 40 * 1024 * 1024
+
+
+def _safe_zip_members(z: zipfile.ZipFile) -> List[zipfile.ZipInfo]:
+    members = [i for i in z.infolist() if not i.is_dir()]
+    if len(members) > _MAX_UNPACK_FILES or sum(i.file_size for i in members) > _MAX_UNPACK_BYTES:
+        raise client.YTDescError("bad_result", "generated description is too big", 502)
+    for i in members:
+        n = i.filename
+        if not _NAME_OK.match(n) or ".." in n or os.path.splitext(n)[1].lower() not in _EXT_OK:
+            raise client.YTDescError("bad_result", "unexpected file in the generated description: %r" % n[:80], 502)
+    return members
+
+
+async def unpack_result(storage, storage_rel: str, zdata: bytes) -> List[str]:
+    """Unpacks the zip received from the service into description/ (manifest.json is written last)."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(zdata))
+    except zipfile.BadZipFile:
+        raise client.YTDescError("bad_result", "the service returned a broken archive", 502)
+    members = _safe_zip_members(z)
+    names = [i.filename for i in members]
+    if "manifest.json" not in names:
+        raise client.YTDescError("bad_result", "no manifest.json in the generated description", 502)
+    try:
+        mf = json.loads(z.read("manifest.json").decode("utf-8"))
+    except Exception:
+        raise client.YTDescError("bad_result", "manifest.json is not valid", 502)
+    if not isinstance(mf, dict) or mf.get("status") != "ready":
+        raise client.YTDescError("bad_result", "generated description is not marked ready", 502)
+    base = desc_rel(storage_rel)
+    await _aw(storage.mkdirs(base, exist_ok=True))
+    for n in sorted(names, key=lambda x: (x == "manifest.json", x)):
+        if "/" in n:
+            await _aw(storage.mkdirs(os.path.join(base, os.path.dirname(n)), exist_ok=True))
+        await _write_bytes(storage, os.path.join(base, n), z.read(n))
+    return names
+
+
+async def generate(storage, storage_rel: str, video: Dict[str, Any], model: str = "") -> AsyncIterator[Dict[str, Any]]:
+    """
+    Yields progress events (dicts) and a final {"type":"done"} / {"type":"error"}.
+    Inputs are prepared HERE (the engine is the primary side): today captions/captions.vtt.
+    """
+    cap = os.path.join(storage_rel.strip("/"), "captions", "captions.vtt")
+    if not await _aw(storage.exists(cap)):
+        yield {"type": "error", "code": "no_captions", "message": "generate captions first"}
+        return
+    vtt = await _read_all(storage, cap)
+    yield {"type": "progress", "stage": "inputs", "done": 1, "total": 1, "message": "transcript %d bytes" % len(vtt)}
+    zbuf = bytearray()
+    got_done = False
+    async for ev in client.generate_description(
+            str(video.get("video_id") or ""), str(video.get("title") or ""), str(video.get("description") or ""),
+            str(video.get("captions_lang") or ""), float(video.get("duration_sec") or 0),
+            [("transcript.vtt", vtt)], model):
+        t = ev["type"]
+        if t == "chunk":
+            zbuf += ev["data"]
+            if len(zbuf) > _MAX_UNPACK_BYTES:
+                yield {"type": "error", "code": "bad_result", "message": "generated description is too big"}
+                return
+        elif t == "done":
+            got_done = True
+            try:
+                names = await unpack_result(storage, storage_rel, bytes(zbuf))
+            except client.YTDescError as e:
+                yield {"type": "error", "code": e.code, "message": e.message}
+                return
+            yield {"type": "done", "files": names, "windows": ev.get("windows"), "model": ev.get("model"),
+                   "seconds": ev.get("seconds")}
+        else:
+            yield ev
+            if t == "error":
+                return
+    if not got_done:
+        yield {"type": "error", "code": "interrupted", "message": "the service closed the stream before the end"}

@@ -138,12 +138,50 @@ async def ask_state(request: Request, v: str = "") -> Any:
         out["description"] = {"present": manifest is not None, "ready": bool(manifest and manifest.get("status") == "ready"),
                               "generator": (manifest or {}).get("generator", "")}
         out["can_make_demo"] = bool(out["is_owner"]) and await storage.exists(f"{rel.strip('/')}/captions/captions.vtt")
+        out["can_describe"] = out["can_make_demo"]
         if out["description"]["ready"]:
             out["models"] = await ytd.list_models()
             out["sessions"] = await ytd.list_sessions(user["user_uid"], v)
     except ytd.YTDescError as e:
         return _ytd_err(e)
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+_gen_running: set = set()
+
+
+@router.post("/ask/api/describe")
+async def ask_describe(request: Request) -> Any:
+    """Owner starts (or restarts) the generation of the description. Streams NDJSON progress events."""
+    if not await _csrf_ok(request):
+        return _err("csrf", "csrf token is invalid", 403)
+    body = await request.json()
+    v = str(body.get("v") or "")
+    user, video, err = await _ctx(request, v)
+    if err:
+        return err
+    if str(video.get("author_uid")) != user["user_uid"]:
+        return _err("forbidden", "only the owner can do it", 403)
+    if not ytd.is_enabled():
+        return _err("disabled", "Ask question is not configured on this server", 503)
+    if v in _gen_running:
+        return _err("busy", "the description of this video is being generated right now", 409)
+    model = str(body.get("model") or "")
+    storage = request.app.state.storage
+
+    async def gen() -> AsyncIterator[bytes]:
+        _gen_running.add(v)
+        try:
+            async for ev in ydesc.generate(storage, video["storage_path"], video, model):
+                yield (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
+        except Exception as e:
+            log.exception("describe failed: video=%s", v)
+            yield (json.dumps({"type": "error", "code": "internal", "message": str(e)[:200]}) + "\n").encode("utf-8")
+        finally:
+            _gen_running.discard(v)
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @router.post("/ask/api/demo")

@@ -8,7 +8,7 @@
   var BASE = '/ask/api';
 
   var $ = function (id) { return document.getElementById(id); };
-  var elStatus = $('ask-status'), elNoDesc = $('ask-nodesc'), elDemoWrap = $('ask-demo-wrap'), elDemoBtn = $('ask-demo-btn');
+  var elStatus = $('ask-status'), elNoDesc = $('ask-nodesc'), elDemoWrap = $('ask-demo-wrap'), elDemoBtn = $('ask-demo-btn'), elRegen = $('ask-regen-btn');
   var elMain = $('ask-main'), elSessions = $('ask-sessions'), elModelWrap = $('ask-model-wrap'), elModel = $('ask-model');
   var elNew = $('ask-new'), elExport = $('ask-export'), elDelete = $('ask-delete');
   var elLog = $('ask-log'), elInput = $('ask-input'), elFile = $('ask-file'), elChips = $('ask-chips');
@@ -314,8 +314,10 @@
       }
       elNoDesc.hidden = true;
       elMain.hidden = false;
+      elRegen.hidden = !(IS_OWNER && j.can_describe);
 
       var models = (j.models && j.models.models) || [];
+      elModel.innerHTML = '';
       if (models.length > 1) {
         elModelWrap.hidden = false;
         models.forEach(function (m) {
@@ -331,14 +333,61 @@
     });
   }
 
-  elDemoBtn.addEventListener('click', function () {
-    elDemoBtn.disabled = true;
+  // ---------- description generation (owner) ----------
+  var generating = false;
+  function describe() {
+    if (generating) return;
+    generating = true;
+    elDemoBtn.disabled = true; elRegen.disabled = true;
     setStatus('Building description...');
-    post('/demo', { v: VIDEO }).then(function (j) {
-      elDemoBtn.disabled = false;
-      if (!j.ok) { setStatus(errText(j), true); return; }
+    var ok = false;
+    fetch(BASE + '/describe', withCsrf({
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: VIDEO })
+    })).then(function (resp) {
+      if (!resp.ok || !resp.body) {
+        return resp.json().catch(function () { return {}; }).then(function (j) { throw new Error(errText(j) || ('HTTP ' + resp.status)); });
+      }
+      var reader = resp.body.getReader(), dec = new TextDecoder('utf-8'), buf = '';
+      function handle(ev) {
+        if (ev.type === 'queued') {
+          setStatus(ev.ahead > 0 ? 'Waiting in queue (' + ev.ahead + ' ahead)...' : 'Waiting...');
+        } else if (ev.type === 'progress') {
+          if (ev.stage === 'windows') setStatus('Summarizing fragments: ' + ev.done + ' / ' + ev.total);
+          else if (ev.stage === 'summary') setStatus('Writing the overview...');
+          else if (ev.stage === 'transcript' || ev.stage === 'inputs') setStatus('Preparing the transcript...');
+        } else if (ev.type === 'done') {
+          ok = true;
+        } else if (ev.type === 'error') {
+          throw new Error(ev.message || ev.code || 'error');
+        }
+      }
+      function pump() {
+        return reader.read().then(function (r) {
+          if (r.done) return;
+          buf += dec.decode(r.value, { stream: true });
+          var nl;
+          while ((nl = buf.indexOf('\n')) >= 0) {
+            var line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+            if (line) { try { handle(JSON.parse(line)); } catch (e) { if (e instanceof SyntaxError) continue; throw e; } }
+          }
+          return pump();
+        });
+      }
+      return pump();
+    }).then(function () {
+      generating = false; elDemoBtn.disabled = false; elRegen.disabled = false;
+      if (!ok) { setStatus('Description was not finished', true); return; }
+      session = null;
+      Array.prototype.slice.call(elSessions.options).forEach(function (o) { elSessions.removeChild(o); });
       init();
+    }).catch(function (e) {
+      generating = false; elDemoBtn.disabled = false; elRegen.disabled = false;
+      setStatus(String(e && e.message || e), true);
     });
+  }
+  elDemoBtn.addEventListener('click', describe);
+  elRegen.addEventListener('click', function () {
+    if (!busy && window.confirm('Generate the description again? Existing chats keep the old one, new chats will use the new one.')) describe();
   });
   elNew.addEventListener('click', function () { if (!busy) { session = null; openSession(''); newSession(); } });
   elSessions.addEventListener('change', function () { if (!busy) openSession(elSessions.value); });

@@ -54,6 +54,11 @@ class AskStub(object):
                 request_serializer=ytdesc__pb2.DropDescriptionRequest.SerializeToString,
                 response_deserializer=ytdesc__pb2.DropDescriptionResponse.FromString,
                 _registered_method=True)
+        self.GenerateDescription = channel.unary_stream(
+                '/ytdesc.v1.Ask/GenerateDescription',
+                request_serializer=ytdesc__pb2.GenerateDescriptionRequest.SerializeToString,
+                response_deserializer=ytdesc__pb2.GenerateEvent.FromString,
+                _registered_method=True)
         self.CreateSession = channel.unary_unary(
                 '/ytdesc.v1.Ask/CreateSession',
                 request_serializer=ytdesc__pb2.CreateSessionRequest.SerializeToString,
@@ -138,6 +143,12 @@ class AskServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def DropDescription(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GenerateDescription(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -239,6 +250,11 @@ def add_AskServicer_to_server(servicer, server):
                     servicer.DropDescription,
                     request_deserializer=ytdesc__pb2.DropDescriptionRequest.FromString,
                     response_serializer=ytdesc__pb2.DropDescriptionResponse.SerializeToString,
+            ),
+            'GenerateDescription': grpc.unary_stream_rpc_method_handler(
+                    servicer.GenerateDescription,
+                    request_deserializer=ytdesc__pb2.GenerateDescriptionRequest.FromString,
+                    response_serializer=ytdesc__pb2.GenerateEvent.SerializeToString,
             ),
             'CreateSession': grpc.unary_unary_rpc_method_handler(
                     servicer.CreateSession,
@@ -409,6 +425,33 @@ class Ask(object):
             '/ytdesc.v1.Ask/DropDescription',
             ytdesc__pb2.DropDescriptionRequest.SerializeToString,
             ytdesc__pb2.DropDescriptionResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GenerateDescription(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/ytdesc.v1.Ask/GenerateDescription',
+            ytdesc__pb2.GenerateDescriptionRequest.SerializeToString,
+            ytdesc__pb2.GenerateEvent.FromString,
             options,
             channel_credentials,
             insecure,
