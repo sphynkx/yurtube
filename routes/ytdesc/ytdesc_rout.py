@@ -138,7 +138,8 @@ async def ask_state(request: Request, v: str = "") -> Any:
         out["description"] = {"present": manifest is not None, "ready": bool(manifest and manifest.get("status") == "ready"),
                               "generator": (manifest or {}).get("generator", "")}
         out["can_make_demo"] = bool(out["is_owner"]) and await storage.exists(f"{rel.strip('/')}/captions/captions.vtt")
-        out["can_describe"] = out["can_make_demo"]
+        # captions are generated automatically if they are missing, so only the owner and a processed video are needed
+        out["can_describe"] = bool(out["is_owner"]) and video.get("processing_status") == "ready"
         if out["description"]["ready"]:
             out["models"] = await ytd.list_models()
             out["sessions"] = await ytd.list_sessions(user["user_uid"], v)

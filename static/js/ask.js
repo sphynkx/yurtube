@@ -309,7 +309,7 @@
       if (!j.description || !j.description.ready) {
         elNoDesc.hidden = false;
         elMain.hidden = true;
-        elDemoWrap.hidden = !(IS_OWNER && j.can_make_demo);
+        elDemoWrap.hidden = !(IS_OWNER && j.can_describe);
         return;
       }
       elNoDesc.hidden = true;
@@ -352,7 +352,8 @@
         if (ev.type === 'queued') {
           setStatus(ev.ahead > 0 ? 'Waiting in queue (' + ev.ahead + ' ahead)...' : 'Waiting...');
         } else if (ev.type === 'progress') {
-          if (ev.stage === 'windows') setStatus('Summarizing fragments: ' + ev.done + ' / ' + ev.total);
+          if (ev.stage === 'captions') setStatus(ev.percent >= 0 ? 'Generating subtitles: ' + ev.percent + '%' : (ev.message === 'queued' ? 'Subtitles: waiting in queue...' : 'Generating subtitles...'));
+          else if (ev.stage === 'windows') setStatus('Summarizing fragments: ' + ev.done + ' / ' + ev.total);
           else if (ev.stage === 'summary') setStatus('Writing the overview...');
           else if (ev.stage === 'transcript' || ev.stage === 'inputs') setStatus('Preparing the transcript...');
         } else if (ev.type === 'done') {

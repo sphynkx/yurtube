@@ -299,8 +299,16 @@ async def generate(storage, storage_rel: str, video: Dict[str, Any], model: str 
     Inputs are prepared HERE (the engine is the primary side): today captions/captions.vtt.
     """
     cap = os.path.join(storage_rel.strip("/"), "captions", "captions.vtt")
+    # no captions yet: the engine makes them first (the request waits), then goes on
+    from services.ytdesc import ytdesc_captions_srv as captions_srv   # heavy imports (DB, ytcms) only when needed
+    async for ev in captions_srv.ensure_captions(storage, storage_rel, video):
+        if ev["type"] == "error":
+            yield ev
+            return
+        if ev["type"] == "progress":
+            yield ev
     if not await _aw(storage.exists(cap)):
-        yield {"type": "error", "code": "no_captions", "message": "generate captions first"}
+        yield {"type": "error", "code": "no_captions", "message": "subtitles are not available"}
         return
     vtt = await _read_all(storage, cap)
     yield {"type": "progress", "stage": "inputs", "done": 1, "total": 1, "message": "transcript %d bytes" % len(vtt)}
