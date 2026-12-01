@@ -135,11 +135,12 @@
     elLog.scrollTop = elLog.scrollHeight;
   }
 
+  var ph0 = null;
   function setBusy(v) {
     busy = v;
-    elSend.disabled = v;
     elStop.hidden = !v;
-    elInput.disabled = v;
+    if (ph0 === null) ph0 = elInput.placeholder;
+    elInput.placeholder = v ? 'You can type the next message now, it will be sent when the answer is done' : ph0;
   }
 
   function renderChips() {
@@ -209,19 +210,39 @@
   }
 
   // ---------- sending ----------
+  // messages typed while the model answers wait here and go out as ONE message when the answer is finished
+  var waiting = { texts: [], ids: [] };
+
   function send() {
-    if (busy) return;
     var text = elInput.value.trim();
     if (!text && !attached.length) return;
+    if (busy) {
+      var parts0 = [];
+      if (text) parts0.push({ type: 'text', text: text });
+      attached.forEach(function (f) { parts0.push({ type: 'attachment', file_id: f.file_id, name: f.name }); });
+      var b0 = addMessage('user', parts0);
+      b0.style.opacity = '0.6';
+      if (text) waiting.texts.push(text);
+      attached.forEach(function (f) { waiting.ids.push(f.file_id); });
+      elInput.value = ''; attached = []; renderChips();
+      setStatus('Your message will be sent when the answer is finished');
+      return;
+    }
+    doSend(text, attached.slice(), false);
+  }
+
+  function doSend(text, files, shown) {
     var go = session ? Promise.resolve(session) : newSession();
     go.then(function (s) {
       if (!s) return;
-      var parts = [];
-      if (text) parts.push({ type: 'text', text: text });
-      attached.forEach(function (f) { parts.push({ type: 'attachment', file_id: f.file_id, name: f.name }); });
-      addMessage('user', parts);
-      var ids = attached.map(function (f) { return f.file_id; });
-      elInput.value = ''; attached = []; renderChips();
+      if (!shown) {
+        var parts = [];
+        if (text) parts.push({ type: 'text', text: text });
+        files.forEach(function (f) { parts.push({ type: 'attachment', file_id: f.file_id, name: f.name }); });
+        addMessage('user', parts);
+      }
+      var ids = files.map(function (f) { return f.file_id; });
+      if (!shown) { elInput.value = ''; attached = []; renderChips(); }
       setBusy(true);
       var bubble = null, acc = '';
       abortCtl = new AbortController();
@@ -281,6 +302,12 @@
         abortCtl = null;
         setStatus('');
         elInput.focus();
+        if (waiting.texts.length || waiting.ids.length) {
+          var t = waiting.texts.join('\n\n'), fl = waiting.ids.map(function (id) { return { file_id: id, name: '' }; });
+          waiting = { texts: [], ids: [] };
+          Array.prototype.forEach.call(elLog.querySelectorAll('.ask-msg.user'), function (m) { m.style.opacity = ''; });
+          doSend(t, fl, true);
+        }
       });
     });
   }
