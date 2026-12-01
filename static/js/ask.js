@@ -402,6 +402,8 @@
     var p = j.percent >= 0 ? ': ' + j.percent + '%' : '...';
     if (j.stage === 'download') return 'Downloading the video' + p + tail;
     if (j.stage === 'audio') return 'Analyzing the sound' + p + tail;
+    if (j.stage === 'events') return 'Listening for laughter and other sounds: ' + j.done + ' / ' + j.total + tail;
+    if (j.stage === 'emotion') return 'Listening to the voices: ' + j.done + ' / ' + j.total + tail;
     if (j.stage === 'vision') return 'Looking through the video: ' + j.done + ' / ' + j.total + tail;
     if (j.stage === 'windows') return 'Summarizing fragments: ' + j.done + ' / ' + j.total + tail;
     if (j.stage === 'summary') return 'Writing the overview...' + tail;
