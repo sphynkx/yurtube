@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
@@ -9,6 +10,14 @@ from google.protobuf import json_format
 from grpc_health.v1 import health_pb2, health_pb2_grpc  # type: ignore
 
 from config.ytdesc.ytdesc_cfg import YTDescServer, load_ytdesc_config
+from config.ytstorage.ytstorage_cfg import (
+    YTSTORAGE_GRPC_ADDRESS,
+    YTSTORAGE_GRPC_TLS,
+    YTSTORAGE_GRPC_TOKEN,
+    YTSTORAGE_PUBLIC_GRPC_ADDRESS,
+    YTSTORAGE_PUBLIC_GRPC_TLS,
+    YTSTORAGE_PUBLIC_GRPC_TOKEN,
+)
 
 try:
     from services.ytdesc.ytdesc_proto import ytdesc_pb2 as pb, ytdesc_pb2_grpc as pbg  # type: ignore
@@ -111,10 +120,13 @@ async def pick_server() -> YTDescServer:
 class _Conn:
     """async with _Conn() as (stub, md): one channel per call, always closed."""
 
+    def __init__(self, server: Optional[YTDescServer] = None):
+        self._fixed = server
+
     async def __aenter__(self):
         if pb is None:
             raise YTDescError("no_stubs", "ytdesc protobuf stubs not found", 500)
-        self.server = await pick_server()
+        self.server = self._fixed or await pick_server()
         self.channel = _open_channel(self.server)
         return pbg.AskStub(self.channel), _auth_md(self.server.token)
 
@@ -376,3 +388,120 @@ async def generate_description(video_id: str, title: str, author_description: st
             return
         w = _wrap(e)
         yield {"type": "error", "code": w.code, "message": w.message}
+
+
+# ------------------------------------------------------------------ background jobs (the service works on its own)
+
+_STATES = {0: "unknown", 1: "queued", 2: "running", 3: "done", 4: "failed", 5: "canceled"}
+
+
+def _job_dict(j) -> Dict[str, Any]:
+    return {"job_id": j.job_id, "video_id": j.video_id, "state": _STATES.get(int(j.state), "unknown"), "stage": j.stage,
+            "done": j.done, "total": j.total, "percent": j.percent, "message": j.message, "error_code": j.error_code,
+            "error_message": j.error_message, "created_at": j.created_at, "updated_at": j.updated_at,
+            "result_bytes": j.result_bytes, "model": j.model, "queue_ahead": j.queue_ahead}
+
+
+def _storage_ref_for(server: YTDescServer) -> Tuple[str, bool, str]:
+    """
+    Where the service takes the video from. A remote service (grpcs://) cannot reach the local network address of the
+    storage, so it gets the public one (YTSTORAGE_PUBLIC_GRPC_*), exactly as ytcms does. Empty address = text-only job.
+    """
+    if server.tls:
+        if YTSTORAGE_PUBLIC_GRPC_ADDRESS:
+            return YTSTORAGE_PUBLIC_GRPC_ADDRESS, bool(YTSTORAGE_PUBLIC_GRPC_TLS), str(YTSTORAGE_PUBLIC_GRPC_TOKEN or "")
+        return "", False, ""
+    return str(YTSTORAGE_GRPC_ADDRESS or ""), bool(YTSTORAGE_GRPC_TLS), str(YTSTORAGE_GRPC_TOKEN or "")
+
+
+async def submit_job(video_id: str, title: str, author_description: str, lang: str, duration_sec: float,
+                     vtt: bytes, video_rel_path: str, model: str = "", force: bool = False) -> Tuple[str, bool, str]:
+    """-> (job_id, reused, server target). The job lives on the server that accepted it."""
+    try:
+        server = await pick_server()
+        addr, tls, token = _storage_ref_for(server) if video_rel_path else ("", False, "")
+        req = pb.SubmitJobRequest(
+            video_id=video_id, title=title or "", author_description=author_description or "", lang=lang or "",
+            duration_sec=float(duration_sec or 0), model=model or "",
+            files=[pb.InputFile(path="transcript.vtt", data=vtt)],
+            storage=pb.StorageRef(address=addr, tls=tls, token=token), video_rel_path=video_rel_path if addr else "",
+            force=bool(force))
+        async with _Conn(server) as (stub, md):
+            ack = await stub.SubmitJob(req, metadata=md, timeout=_RPC_TIMEOUT_SEC)
+        return ack.job_id, bool(ack.reused), server.target
+    except grpc.aio.AioRpcError as e:
+        raise _wrap(e)
+
+
+def _server_by_target(target: str) -> Optional[YTDescServer]:
+    for s in load_ytdesc_config().servers:
+        if s.target == target:
+            return s
+    return None
+
+
+async def list_jobs(video_id: str = "") -> List[Dict[str, Any]]:
+    """Jobs of this engine on every configured server (an unreachable server is skipped). Each dict has "server"."""
+    out: List[Dict[str, Any]] = []
+    for s in load_ytdesc_config().servers:
+        try:
+            async with _Conn(s) as (stub, md):
+                r = await stub.ListJobs(pb.ListJobsRequest(video_id=video_id), metadata=md, timeout=_RPC_TIMEOUT_SEC)
+            for j in r.jobs:
+                d = _job_dict(j)
+                d["server"] = s.target
+                out.append(d)
+        except (grpc.aio.AioRpcError, YTDescError):
+            continue
+        except Exception:
+            continue
+    return out
+
+
+async def fetch_job_result(server_target: str, job_id: str, attempts: int = 6) -> bytes:
+    """Downloads the result zip; a broken connection continues from the byte already received."""
+    s = _server_by_target(server_target)
+    if s is None:
+        raise YTDescError("unavailable", "server is not configured any more", 503)
+    buf = bytearray()
+    last: Optional[Exception] = None
+    for i in range(attempts):
+        try:
+            async with _Conn(s) as (stub, md):
+                call = stub.GetJobResult(pb.JobResultRequest(job_id=job_id, offset=len(buf)), metadata=md)
+                total = None
+                async for ch in call:
+                    total = ch.total
+                    buf += ch.data
+                if total is not None and len(buf) >= total:
+                    return bytes(buf)
+                if total is None and buf:
+                    return bytes(buf)
+        except grpc.aio.AioRpcError as e:
+            if e.code() in (grpc.StatusCode.NOT_FOUND, grpc.StatusCode.FAILED_PRECONDITION, grpc.StatusCode.UNAUTHENTICATED):
+                raise _wrap(e)
+            last = e
+        await asyncio.sleep(min(2 * (i + 1), 10))
+    raise YTDescError("unavailable", "cannot download the result: %s" % (last,), 503)
+
+
+async def ack_job(server_target: str, job_id: str) -> None:
+    s = _server_by_target(server_target)
+    if s is None:
+        return
+    try:
+        async with _Conn(s) as (stub, md):
+            await stub.AckJob(pb.AckJobRequest(job_id=job_id), metadata=md, timeout=_RPC_TIMEOUT_SEC)
+    except grpc.aio.AioRpcError as e:
+        raise _wrap(e)
+
+
+async def cancel_job(server_target: str, job_id: str) -> None:
+    s = _server_by_target(server_target)
+    if s is None:
+        return
+    try:
+        async with _Conn(s) as (stub, md):
+            await stub.CancelJob(pb.CancelJobRequest(job_id=job_id), metadata=md, timeout=_RPC_TIMEOUT_SEC)
+    except grpc.aio.AioRpcError as e:
+        raise _wrap(e)

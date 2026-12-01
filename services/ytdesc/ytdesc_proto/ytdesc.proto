@@ -298,6 +298,75 @@ message GenerateEvent {
   }
 }
 
+// ---------------------------------------------------------------- long-running jobs
+// The engine submits a job and may go away (power cut, restart). The service works on its own, keeps the state on
+// disk, and keeps the result until the engine confirms (AckJob). The video is taken from the engine's ytstorage by the
+// address that comes with the job (the same scheme as in ytcms).
+
+message StorageRef {
+  string address = 1;                  // host:port reachable from the service
+  bool tls = 2;
+  string token = 3;
+}
+message SubmitJobRequest {
+  string video_id = 1;
+  string title = 2;
+  string author_description = 3;
+  string lang = 4;
+  double duration_sec = 5;
+  string model = 6;                    // empty = service default for generation
+  repeated InputFile files = 7;        // transcript.vtt
+  StorageRef storage = 8;              // empty address = text-only job
+  string video_rel_path = 9;           // e.g. "videos/ab/cd/original.webm"
+  bool force = 10;                     // start a new job even if one exists for this video
+}
+message JobAck {
+  string job_id = 1;
+  bool reused = 2;
+}
+enum JobState {
+  JOB_UNKNOWN = 0;
+  JOB_QUEUED = 1;
+  JOB_RUNNING = 2;
+  JOB_DONE = 3;
+  JOB_FAILED = 4;
+  JOB_CANCELED = 5;
+}
+message JobInfo {
+  string job_id = 1;
+  string video_id = 2;
+  JobState state = 3;
+  string stage = 4;                    // "download" | "audio" | "windows" | "summary" | "pack" | "wait"
+  int32 done = 5;
+  int32 total = 6;
+  int32 percent = 7;                   // -1 = unknown
+  string message = 8;
+  string error_code = 9;
+  string error_message = 10;
+  double created_at = 11;
+  double updated_at = 12;
+  int64 result_bytes = 13;
+  string model = 14;
+  int32 queue_ahead = 15;
+}
+message GetJobRequest { string job_id = 1; }
+message ListJobsRequest { string video_id = 1; }   // empty = all jobs of this engine
+message ListJobsResponse { repeated JobInfo jobs = 1; }
+message JobResultRequest {
+  string job_id = 1;
+  int64 offset = 2;                    // resume a broken download from this byte
+}
+message JobResultChunk {
+  string filename = 1;
+  int64 total = 2;
+  int64 offset = 3;
+  bytes data = 4;
+}
+message AckJobRequest { string job_id = 1; }
+message AckJobResponse { bool ok = 1; }
+message CancelJobRequest { string job_id = 1; }
+message CancelJobResponse { bool ok = 1; }
+
 service Ask {
   rpc ListModels (ListModelsRequest) returns (ListModelsResponse);
 
@@ -305,6 +374,12 @@ service Ask {
   rpc PutDescription (stream PutDescriptionMessage) returns (PutDescriptionResponse);
   rpc DropDescription (DropDescriptionRequest) returns (DropDescriptionResponse);
   rpc GenerateDescription (GenerateDescriptionRequest) returns (stream GenerateEvent);
+  rpc SubmitJob (SubmitJobRequest) returns (JobAck);
+  rpc GetJob (GetJobRequest) returns (JobInfo);
+  rpc ListJobs (ListJobsRequest) returns (ListJobsResponse);
+  rpc CancelJob (CancelJobRequest) returns (CancelJobResponse);
+  rpc GetJobResult (JobResultRequest) returns (stream JobResultChunk);
+  rpc AckJob (AckJobRequest) returns (AckJobResponse);
 
   rpc CreateSession (CreateSessionRequest) returns (Session);
   rpc GetSession (GetSessionRequest) returns (Session);

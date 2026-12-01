@@ -8,7 +8,7 @@
   var BASE = '/ask/api';
 
   var $ = function (id) { return document.getElementById(id); };
-  var elStatus = $('ask-status'), elNoDesc = $('ask-nodesc'), elDemoWrap = $('ask-demo-wrap'), elDemoBtn = $('ask-demo-btn'), elRegen = $('ask-regen-btn');
+  var elStatus = $('ask-status'), elNoDesc = $('ask-nodesc'), elDemoWrap = $('ask-demo-wrap'), elDemoBtn = $('ask-demo-btn'), elRegen = $('ask-regen-btn'), elCancelJob = $('ask-cancel-job');
   var elMain = $('ask-main'), elSessions = $('ask-sessions'), elModelWrap = $('ask-model-wrap'), elModel = $('ask-model');
   var elNew = $('ask-new'), elExport = $('ask-export'), elDelete = $('ask-delete');
   var elLog = $('ask-log'), elInput = $('ask-input'), elFile = $('ask-file'), elChips = $('ask-chips');
@@ -306,6 +306,7 @@
     api('/state?v=' + encodeURIComponent(VIDEO)).then(function (j) {
       if (!j.ok) { setStatus(errText(j), true); return; }
       setStatus('');
+      if (j.job && IS_OWNER) { beginJobUi(); pollJob(); }
       if (!j.description || !j.description.ready) {
         elNoDesc.hidden = false;
         elMain.hidden = true;
@@ -356,7 +357,7 @@
           else if (ev.stage === 'windows') setStatus('Summarizing fragments: ' + ev.done + ' / ' + ev.total);
           else if (ev.stage === 'summary') setStatus('Writing the overview...');
           else if (ev.stage === 'transcript' || ev.stage === 'inputs') setStatus('Preparing the transcript...');
-        } else if (ev.type === 'done') {
+        } else if (ev.type === 'job' || ev.type === 'done') {
           ok = true;
         } else if (ev.type === 'error') {
           throw new Error(ev.message || ev.code || 'error');
@@ -376,16 +377,57 @@
       }
       return pump();
     }).then(function () {
-      generating = false; elDemoBtn.disabled = false; elRegen.disabled = false;
-      if (!ok) { setStatus('Description was not finished', true); return; }
-      session = null;
-      Array.prototype.slice.call(elSessions.options).forEach(function (o) { elSessions.removeChild(o); });
-      init();
+      generating = false;
+      if (!ok) { elDemoBtn.disabled = false; elRegen.disabled = false; setStatus('Description was not finished', true); return; }
+      beginJobUi();
+      pollJob();
     }).catch(function (e) {
       generating = false; elDemoBtn.disabled = false; elRegen.disabled = false;
       setStatus(String(e && e.message || e), true);
     });
   }
+  // ---------- the background job on the service: it goes on even if this page is closed ----------
+  var pollTimer = null;
+  function beginJobUi() {
+    elDemoBtn.disabled = true; elRegen.disabled = true; elCancelJob.hidden = !IS_OWNER;
+  }
+  function endJobUi() {
+    clearTimeout(pollTimer);
+    elDemoBtn.disabled = false; elRegen.disabled = false; elCancelJob.hidden = true;
+  }
+  function jobText(j) {
+    var tail = ' (you can leave this page, the work goes on)';
+    if (j.state === 'queued') return (j.queue_ahead > 0 ? 'Waiting in queue (' + j.queue_ahead + ' ahead)...' : 'Waiting for the start...') + tail;
+    if (j.state === 'finalizing') return 'Saving the result...';
+    var p = j.percent >= 0 ? ': ' + j.percent + '%' : '...';
+    if (j.stage === 'download') return 'Downloading the video' + p + tail;
+    if (j.stage === 'audio') return 'Analyzing the sound' + p + tail;
+    if (j.stage === 'windows') return 'Summarizing fragments: ' + j.done + ' / ' + j.total + tail;
+    if (j.stage === 'summary') return 'Writing the overview...' + tail;
+    if (j.stage === 'wait') return (j.message || 'Waiting') + tail;
+    return 'Working...' + tail;
+  }
+  function pollJob() {
+    clearTimeout(pollTimer);
+    api('/describe/status?v=' + encodeURIComponent(VIDEO)).then(function (j) {
+      if (!j.ok) { setStatus(errText(j), true); endJobUi(); return; }
+      if (j.state === 'ready' || j.state === 'none') { endJobUi(); setStatus(''); resetUi(); init(); return; }
+      if (j.state === 'failed') { endJobUi(); setStatus('The generation failed: ' + (j.error || 'unknown error'), true); return; }
+      if (j.state === 'canceled') { endJobUi(); setStatus('The generation was canceled'); return; }
+      setStatus(jobText(j));
+      pollTimer = setTimeout(pollJob, 3000);
+    }).catch(function () { pollTimer = setTimeout(pollJob, 6000); });
+  }
+  function resetUi() {
+    session = null;
+    Array.prototype.slice.call(elSessions.options).forEach(function (o) { elSessions.removeChild(o); });
+  }
+  elCancelJob.addEventListener('click', function () {
+    if (!window.confirm('Cancel the generation?')) return;
+    fetch(BASE + '/describe/cancel', withCsrf({
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: VIDEO })
+    })).then(function () { pollJob(); });
+  });
   elDemoBtn.addEventListener('click', describe);
   elRegen.addEventListener('click', function () {
     if (!busy && window.confirm('Generate the description again? Existing chats keep the old one, new chats will use the new one.')) describe();

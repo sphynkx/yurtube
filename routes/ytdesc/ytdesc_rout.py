@@ -17,6 +17,7 @@ from db import get_conn, release_conn
 from db.ytdesc.ytdesc_db import get_video_for_ask
 from services.ytdesc import ytdesc_client_srv as ytd
 from services.ytdesc import ytdesc_desc_srv as ydesc
+from services.ytdesc import ytdesc_jobs_srv as yjobs
 from services.ytstorage.base_srv import StorageClient
 from utils.csrf_ut import extract_supplied_token, read_cookie_token, validate_csrf
 from utils.security_ut import get_current_user
@@ -140,6 +141,13 @@ async def ask_state(request: Request, v: str = "") -> Any:
         out["can_make_demo"] = bool(out["is_owner"]) and await storage.exists(f"{rel.strip('/')}/captions/captions.vtt")
         # captions are generated automatically if they are missing, so only the owner and a processed video are needed
         out["can_describe"] = bool(out["is_owner"]) and video.get("processing_status") == "ready"
+        if out["is_owner"]:
+            try:
+                jobs = [j for j in await ytd.list_jobs(v) if j["state"] in ("queued", "running")]
+                if jobs:
+                    out["job"] = {k: jobs[-1][k] for k in ("job_id", "state", "stage", "percent", "done", "total", "message", "queue_ahead")}
+            except Exception:
+                pass
         if out["description"]["ready"]:
             out["models"] = await ytd.list_models()
             out["sessions"] = await ytd.list_sessions(user["user_uid"], v)
@@ -173,7 +181,7 @@ async def ask_describe(request: Request) -> Any:
     async def gen() -> AsyncIterator[bytes]:
         _gen_running.add(v)
         try:
-            async for ev in ydesc.generate(storage, video["storage_path"], video, model):
+            async for ev in ydesc.start_job(storage, video["storage_path"], video, model, force=True):
                 yield (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
         except Exception as e:
             log.exception("describe failed: video=%s", v)
@@ -183,6 +191,40 @@ async def ask_describe(request: Request) -> Any:
 
     return StreamingResponse(gen(), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@router.get("/ask/api/describe/status")
+async def ask_describe_status(request: Request, v: str = "") -> Any:
+    user, video, err = await _ctx(request, v)
+    if err:
+        return err
+    if str(video.get("author_uid")) != user["user_uid"]:
+        return _err("forbidden", "only the owner can do it", 403)
+    try:
+        st = await yjobs.status_for_video(request.app.state.storage, v)
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    return JSONResponse({"ok": True, **st}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/ask/api/describe/cancel")
+async def ask_describe_cancel(request: Request) -> Any:
+    if not await _csrf_ok(request):
+        return _err("csrf", "csrf token is invalid", 403)
+    body = await request.json()
+    v = str(body.get("v") or "")
+    user, video, err = await _ctx(request, v)
+    if err:
+        return err
+    if str(video.get("author_uid")) != user["user_uid"]:
+        return _err("forbidden", "only the owner can do it", 403)
+    try:
+        for j in await ytd.list_jobs(v):
+            if j["state"] in ("queued", "running"):
+                await ytd.cancel_job(j["server"], j["job_id"])
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
+    return {"ok": True}
 
 
 @router.post("/ask/api/demo")

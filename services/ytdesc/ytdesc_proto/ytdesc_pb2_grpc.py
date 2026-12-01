@@ -59,6 +59,36 @@ class AskStub(object):
                 request_serializer=ytdesc__pb2.GenerateDescriptionRequest.SerializeToString,
                 response_deserializer=ytdesc__pb2.GenerateEvent.FromString,
                 _registered_method=True)
+        self.SubmitJob = channel.unary_unary(
+                '/ytdesc.v1.Ask/SubmitJob',
+                request_serializer=ytdesc__pb2.SubmitJobRequest.SerializeToString,
+                response_deserializer=ytdesc__pb2.JobAck.FromString,
+                _registered_method=True)
+        self.GetJob = channel.unary_unary(
+                '/ytdesc.v1.Ask/GetJob',
+                request_serializer=ytdesc__pb2.GetJobRequest.SerializeToString,
+                response_deserializer=ytdesc__pb2.JobInfo.FromString,
+                _registered_method=True)
+        self.ListJobs = channel.unary_unary(
+                '/ytdesc.v1.Ask/ListJobs',
+                request_serializer=ytdesc__pb2.ListJobsRequest.SerializeToString,
+                response_deserializer=ytdesc__pb2.ListJobsResponse.FromString,
+                _registered_method=True)
+        self.CancelJob = channel.unary_unary(
+                '/ytdesc.v1.Ask/CancelJob',
+                request_serializer=ytdesc__pb2.CancelJobRequest.SerializeToString,
+                response_deserializer=ytdesc__pb2.CancelJobResponse.FromString,
+                _registered_method=True)
+        self.GetJobResult = channel.unary_stream(
+                '/ytdesc.v1.Ask/GetJobResult',
+                request_serializer=ytdesc__pb2.JobResultRequest.SerializeToString,
+                response_deserializer=ytdesc__pb2.JobResultChunk.FromString,
+                _registered_method=True)
+        self.AckJob = channel.unary_unary(
+                '/ytdesc.v1.Ask/AckJob',
+                request_serializer=ytdesc__pb2.AckJobRequest.SerializeToString,
+                response_deserializer=ytdesc__pb2.AckJobResponse.FromString,
+                _registered_method=True)
         self.CreateSession = channel.unary_unary(
                 '/ytdesc.v1.Ask/CreateSession',
                 request_serializer=ytdesc__pb2.CreateSessionRequest.SerializeToString,
@@ -149,6 +179,42 @@ class AskServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def GenerateDescription(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SubmitJob(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetJob(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListJobs(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def CancelJob(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetJobResult(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def AckJob(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -255,6 +321,36 @@ def add_AskServicer_to_server(servicer, server):
                     servicer.GenerateDescription,
                     request_deserializer=ytdesc__pb2.GenerateDescriptionRequest.FromString,
                     response_serializer=ytdesc__pb2.GenerateEvent.SerializeToString,
+            ),
+            'SubmitJob': grpc.unary_unary_rpc_method_handler(
+                    servicer.SubmitJob,
+                    request_deserializer=ytdesc__pb2.SubmitJobRequest.FromString,
+                    response_serializer=ytdesc__pb2.JobAck.SerializeToString,
+            ),
+            'GetJob': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetJob,
+                    request_deserializer=ytdesc__pb2.GetJobRequest.FromString,
+                    response_serializer=ytdesc__pb2.JobInfo.SerializeToString,
+            ),
+            'ListJobs': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListJobs,
+                    request_deserializer=ytdesc__pb2.ListJobsRequest.FromString,
+                    response_serializer=ytdesc__pb2.ListJobsResponse.SerializeToString,
+            ),
+            'CancelJob': grpc.unary_unary_rpc_method_handler(
+                    servicer.CancelJob,
+                    request_deserializer=ytdesc__pb2.CancelJobRequest.FromString,
+                    response_serializer=ytdesc__pb2.CancelJobResponse.SerializeToString,
+            ),
+            'GetJobResult': grpc.unary_stream_rpc_method_handler(
+                    servicer.GetJobResult,
+                    request_deserializer=ytdesc__pb2.JobResultRequest.FromString,
+                    response_serializer=ytdesc__pb2.JobResultChunk.SerializeToString,
+            ),
+            'AckJob': grpc.unary_unary_rpc_method_handler(
+                    servicer.AckJob,
+                    request_deserializer=ytdesc__pb2.AckJobRequest.FromString,
+                    response_serializer=ytdesc__pb2.AckJobResponse.SerializeToString,
             ),
             'CreateSession': grpc.unary_unary_rpc_method_handler(
                     servicer.CreateSession,
@@ -452,6 +548,168 @@ class Ask(object):
             '/ytdesc.v1.Ask/GenerateDescription',
             ytdesc__pb2.GenerateDescriptionRequest.SerializeToString,
             ytdesc__pb2.GenerateEvent.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SubmitJob(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/ytdesc.v1.Ask/SubmitJob',
+            ytdesc__pb2.SubmitJobRequest.SerializeToString,
+            ytdesc__pb2.JobAck.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetJob(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/ytdesc.v1.Ask/GetJob',
+            ytdesc__pb2.GetJobRequest.SerializeToString,
+            ytdesc__pb2.JobInfo.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListJobs(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/ytdesc.v1.Ask/ListJobs',
+            ytdesc__pb2.ListJobsRequest.SerializeToString,
+            ytdesc__pb2.ListJobsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CancelJob(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/ytdesc.v1.Ask/CancelJob',
+            ytdesc__pb2.CancelJobRequest.SerializeToString,
+            ytdesc__pb2.CancelJobResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetJobResult(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/ytdesc.v1.Ask/GetJobResult',
+            ytdesc__pb2.JobResultRequest.SerializeToString,
+            ytdesc__pb2.JobResultChunk.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def AckJob(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/ytdesc.v1.Ask/AckJob',
+            ytdesc__pb2.AckJobRequest.SerializeToString,
+            ytdesc__pb2.AckJobResponse.FromString,
             options,
             channel_credentials,
             insecure,

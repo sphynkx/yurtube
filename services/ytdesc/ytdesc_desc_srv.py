@@ -293,13 +293,13 @@ async def unpack_result(storage, storage_rel: str, zdata: bytes) -> List[str]:
     return names
 
 
-async def generate(storage, storage_rel: str, video: Dict[str, Any], model: str = "") -> AsyncIterator[Dict[str, Any]]:
+async def start_job(storage, storage_rel: str, video: Dict[str, Any], model: str = "", force: bool = False) -> AsyncIterator[Dict[str, Any]]:
     """
-    Yields progress events (dicts) and a final {"type":"done"} / {"type":"error"}.
-    Inputs are prepared HERE (the engine is the primary side): today captions/captions.vtt.
+    Prepares the inputs (the engine is the primary side) and hands the work to the service as a background job.
+    Yields progress of the captions (if they have to be generated first), then {"type":"job"} or {"type":"error"}.
+    The result is picked up later by ytdesc_jobs_srv (when the service has finished and the engine is online).
     """
     cap = os.path.join(storage_rel.strip("/"), "captions", "captions.vtt")
-    # no captions yet: the engine makes them first (the request waits), then goes on
     from services.ytdesc import ytdesc_captions_srv as captions_srv   # heavy imports (DB, ytcms) only when needed
     async for ev in captions_srv.ensure_captions(storage, storage_rel, video):
         if ev["type"] == "error":
@@ -311,31 +311,14 @@ async def generate(storage, storage_rel: str, video: Dict[str, Any], model: str 
         yield {"type": "error", "code": "no_captions", "message": "subtitles are not available"}
         return
     vtt = await _read_all(storage, cap)
-    yield {"type": "progress", "stage": "inputs", "done": 1, "total": 1, "message": "transcript %d bytes" % len(vtt)}
-    zbuf = bytearray()
-    got_done = False
-    async for ev in client.generate_description(
+    video_rel = os.path.join(storage_rel.strip("/"), "original.webm")
+    has_video = bool(await _aw(storage.exists(video_rel)))
+    try:
+        job_id, reused, server = await client.submit_job(
             str(video.get("video_id") or ""), str(video.get("title") or ""), str(video.get("description") or ""),
-            str(video.get("captions_lang") or ""), float(video.get("duration_sec") or 0),
-            [("transcript.vtt", vtt)], model):
-        t = ev["type"]
-        if t == "chunk":
-            zbuf += ev["data"]
-            if len(zbuf) > _MAX_UNPACK_BYTES:
-                yield {"type": "error", "code": "bad_result", "message": "generated description is too big"}
-                return
-        elif t == "done":
-            got_done = True
-            try:
-                names = await unpack_result(storage, storage_rel, bytes(zbuf))
-            except client.YTDescError as e:
-                yield {"type": "error", "code": e.code, "message": e.message}
-                return
-            yield {"type": "done", "files": names, "windows": ev.get("windows"), "model": ev.get("model"),
-                   "seconds": ev.get("seconds")}
-        else:
-            yield ev
-            if t == "error":
-                return
-    if not got_done:
-        yield {"type": "error", "code": "interrupted", "message": "the service closed the stream before the end"}
+            str(video.get("captions_lang") or ""), float(video.get("duration_sec") or 0), vtt,
+            video_rel if has_video else "", model, force)
+    except client.YTDescError as e:
+        yield {"type": "error", "code": e.code, "message": e.message}
+        return
+    yield {"type": "job", "job_id": job_id, "reused": reused, "server": server}

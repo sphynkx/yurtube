@@ -54,10 +54,20 @@ async def on_startup():
     uptime.set_started()
     if APP_GRPC_ENABLED:
         await app_grpc_server.start()
+    try:
+        from services.ytdesc import ytdesc_jobs_srv
+        ytdesc_jobs_srv.start(app)   # picks up the results of the ytdesc background jobs
+    except Exception:
+        logging.getLogger("ytdesc.jobs").exception("ytdesc jobs poller was not started")
 
 
 @app.on_event("shutdown")
 async def on_shutdown():
+    try:
+        from services.ytdesc import ytdesc_jobs_srv
+        await ytdesc_jobs_srv.stop(app)
+    except Exception:
+        pass
     if APP_GRPC_ENABLED:
         await app_grpc_server.stop()
 
