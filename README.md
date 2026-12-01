@@ -288,6 +288,20 @@ Every engine has its own token on the service side (`YTDESC_TOKENS=engine1=TOKEN
 Current state: a prototype page `/ask?v=VIDEO_ID` (link "Ask about video (prototype)" in the video management menu). The owner can build a simple prototype description from the captions; the real description generator comes later. Make sure that `services/ytdesc/ytdesc_proto/ytdesc.proto` is identical with one at `ytdesc` service. If not - regenerate stubs with `services/ytdesc/ytdesc_proto/gen_proto.sh` (use `grpcio-tools` of the same version as the runtime, `grpcio==1.66.1`).
 
 
+#### Chat with Claude (Anthropic API) instead of the local model
+The site itself calls Claude; the API key lives only in the site's `.env`, the `ytdesc` service never sees it. The service keeps the dialog (history, files, description cache) and gives the site the system prompt with the video knowledge (`BuildContext`); the site streams the answer from Claude and saves it back (`AppendTurn`). Key from https://console.anthropic.com (API keys), credits are bought at https://platform.claude.com/settings/billing (a Claude Pro subscription does not cover the API).
+1. On the `ytdesc` server add `claude` to `YTDESC_MODELS` in its `.env` (`YTDESC_MODELS=qwen-fast,gemma-4b,claude`), restart `ytdesc`. The entry (`type: external`, `context_chars`) is in `config/models.json`.
+2. On the site, in `.env`:
+```conf
+ANTHROPIC_API_KEY=sk-ant-...
+#YTDESC_CLAUDE_MODEL=claude-sonnet-5-5   # claude-opus-5-5 is better and ~5x pricier, claude-haiku-5-5 is cheaper
+#YTDESC_CLAUDE_MAX_TOKENS=2000
+#YTDESC_CLAUDE_DAILY_LIMIT=60            # answers per user per day (cost guard), 0 = no limit
+#YTDESC_CLAUDE_CACHE=1                   # the video knowledge is cached by Anthropic: repeat questions cost much less
+```
+3. Restart `yurtube`. The chat model selector then offers "Claude (cloud, best quality) [model]". Without the key the entry is hidden. Errors (empty balance, bad key, rate limit) are shown in the chat in plain words. Usage numbers of every answer are written to the site log (`ytdesc.claude`).
+
+
 ### Comments service (external)
 This is separate microservice for work with client side comments service. It communicates with CouchBase DB and exchanges info with app's client side part. To install and configure - see [ytcomments repo](https://github.com/sphynkx/ytcomments).
 

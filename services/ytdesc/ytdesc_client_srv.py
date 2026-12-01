@@ -317,6 +317,40 @@ async def export_session(user_uid: str, session_id: str) -> AsyncIterator[Tuple[
         raise _wrap(e)
 
 
+async def build_context(user_uid: str, session_id: str) -> Dict[str, Any]:
+    """For models called by the site itself: system prompt (rules + video knowledge) and the dialog as plain text."""
+    try:
+        async with _Conn() as (stub, md):
+            r = await stub.BuildContext(pb.BuildContextRequest(session_id=session_id, user_uid=user_uid),
+                                        metadata=md, timeout=_RPC_TIMEOUT_SEC)
+            meta = json_format.MessageToDict(r.meta)
+            return {"system_prompt": r.system_prompt, "messages": meta.get("messages") or [], "duration_sec": r.duration_sec}
+    except grpc.aio.AioRpcError as e:
+        raise _wrap(e)
+
+
+async def append_turn(user_uid: str, session_id: str, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Saves messages made outside the service. messages: [{"role", "text", "file_ids": [], "meta": {}}]."""
+    out = []
+    for m in messages:
+        parts = []
+        if m.get("text"):
+            parts.append(pb.Part(text=m["text"]))
+        for fid in m.get("file_ids") or []:
+            parts.append(pb.Part(attachment=pb.AttachmentRef(file_id=fid)))
+        nm = pb.NewMessage(role=m["role"], parts=parts)
+        if m.get("meta"):
+            json_format.ParseDict(m["meta"], nm.meta)
+        out.append(nm)
+    try:
+        async with _Conn() as (stub, md):
+            r = await stub.AppendTurn(pb.AppendTurnRequest(session_id=session_id, user_uid=user_uid, messages=out),
+                                      metadata=md, timeout=_RPC_TIMEOUT_SEC)
+            return [_message_dict(x) for x in r.messages]
+    except grpc.aio.AioRpcError as e:
+        raise _wrap(e)
+
+
 async def send_message(user_uid: str, session_id: str, text: str, file_ids: List[str]) -> AsyncIterator[Dict[str, Any]]:
     """Yields chat events as dicts: queued / started / delta / done / error."""
     parts = []

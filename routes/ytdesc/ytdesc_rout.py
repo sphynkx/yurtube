@@ -15,6 +15,7 @@ from fastapi.templating import Jinja2Templates
 from config.config import settings
 from db import get_conn, release_conn
 from db.ytdesc.ytdesc_db import get_video_for_ask
+from services.ytdesc import claude_chat_srv as claude
 from services.ytdesc import ytdesc_client_srv as ytd
 from services.ytdesc import ytdesc_desc_srv as ydesc
 from services.ytdesc import ytdesc_jobs_srv as yjobs
@@ -149,7 +150,7 @@ async def ask_state(request: Request, v: str = "") -> Any:
             except Exception:
                 pass
         if out["description"]["ready"]:
-            out["models"] = await ytd.list_models()
+            out["models"] = claude.filter_models(await ytd.list_models())
             out["sessions"] = await ytd.list_sessions(user["user_uid"], v)
     except ytd.YTDescError as e:
         return _ytd_err(e)
@@ -254,6 +255,8 @@ async def ask_create_session(request: Request) -> Any:
     user, video, err = await _ctx(request, v)
     if err:
         return err
+    if claude.handles(str(body.get("model") or "")) and not claude.configured():
+        return _err("disabled", "Claude is not configured on this site", 503)
     try:
         h = await ydesc.ensure_uploaded(request.app.state.storage, video["storage_path"], v)
         sess = await ytd.create_session(user["user_uid"], v, h, str(body.get("model") or ""), str(body.get("title") or ""))
@@ -305,8 +308,10 @@ async def ask_send(request: Request, session_id: str) -> Any:
     if len(text) > _MAX_TEXT:
         return _err("limit", "message is too long", 400)
 
+    source = (claude.send if claude.handles(sess.get("model", "")) else ytd.send_message)
+
     async def gen() -> AsyncIterator[bytes]:
-        async for ev in ytd.send_message(user["user_uid"], session_id, text, file_ids):
+        async for ev in source(user["user_uid"], session_id, text, file_ids):
             yield (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
 
     return StreamingResponse(gen(), media_type="application/x-ndjson",
