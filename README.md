@@ -23,7 +23,7 @@ Application is WIP now. Available base functional:
   * Captions generation (by [separate microservice](https://github.com/sphynkx/ytcms))
   * Converting to other video/audio formats (by [separate microservice](https://github.com/sphynkx/ytconvert))
 * Translate captions on much of languages (by [separate microservice](https://github.com/sphynkx/yttrans))
-* AI-chat about current video (like "Ask Question" button in Youtube)
+* AI-chat about current video (like "Ask Question" button in Youtube). Custom implementation. Local models and external services
 * Two Search engines ([Manticore](https://manticoresearch.com/) and Postgres FTS)
 * Comments by [separate microservice](https://github.com/sphynkx/ytcomments)
 * Notifications system
@@ -298,7 +298,10 @@ ANTHROPIC_API_KEY=sk-ant-...
 #YTDESC_CLAUDE_MAX_TOKENS=2000
 #YTDESC_CLAUDE_DAILY_LIMIT=60            # answers per user per day (cost guard), 0 = no limit
 #YTDESC_CLAUDE_CACHE=1                   # the video knowledge is cached by Anthropic: repeat questions cost much less
+#YTDESC_CLAUDE_FALLBACK=gemma-4b        # who answers when Claude cannot; empty = the first running local model of the service
+#YTDESC_CLAUDE_BILLING_RETRY_MIN=10     # after "balance is empty" Claude is not tried for this long, then it is tried again
 ```
+If Claude fails before the first word (empty balance, bad key, overload, no network), the SAME question is answered by the fallback local model, the chat shows a short italic notice, and Claude is paused for a few minutes (10 for an empty balance) and then tried again by itself: after you top up the balance nothing has to be restarted. While paused, the model name in the selector gets the note "paused, a local model answers". The pause lives in memory (a restart of `yurtube` clears it).
 3. Restart `yurtube`. The chat model selector then offers "Claude (cloud, best quality) [model]". Without the key the entry is hidden. Errors (empty balance, bad key, rate limit) are shown in the chat in plain words. Usage numbers of every answer are written to the site log (`ytdesc.claude`).
 
 

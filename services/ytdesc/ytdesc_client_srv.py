@@ -351,8 +351,10 @@ async def append_turn(user_uid: str, session_id: str, messages: List[Dict[str, A
         raise _wrap(e)
 
 
-async def send_message(user_uid: str, session_id: str, text: str, file_ids: List[str]) -> AsyncIterator[Dict[str, Any]]:
-    """Yields chat events as dicts: queued / started / delta / done / error."""
+async def send_message(user_uid: str, session_id: str, text: str, file_ids: List[str],
+                       options: Optional[Dict[str, Any]] = None) -> AsyncIterator[Dict[str, Any]]:
+    """Yields chat events as dicts: queued / started / delta / done / error.
+    options: {"model": id} answers this one message with another model, {"resume_user": True} = the user message is already saved."""
     parts = []
     if text:
         parts.append(pb.Part(text=text))
@@ -360,8 +362,10 @@ async def send_message(user_uid: str, session_id: str, text: str, file_ids: List
         parts.append(pb.Part(attachment=pb.AttachmentRef(file_id=fid)))
     try:
         async with _Conn() as (stub, md):
-            call = stub.SendMessage(pb.SendMessageRequest(session_id=session_id, user_uid=user_uid, parts=parts),
-                                    metadata=md)
+            req = pb.SendMessageRequest(session_id=session_id, user_uid=user_uid, parts=parts)
+            if options:
+                json_format.ParseDict(options, req.options)
+            call = stub.SendMessage(req, metadata=md)
             try:
                 async for ev in call:
                     k = ev.WhichOneof("event")

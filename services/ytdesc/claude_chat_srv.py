@@ -11,11 +11,19 @@ Env (all optional except the key):
   YTDESC_CLAUDE_TEMPERATURE     empty = API default
   YTDESC_CLAUDE_TIMEOUT         seconds without data before giving up, 90
   YTDESC_CLAUDE_BASE_URL, YTDESC_CLAUDE_VERSION   https://api.anthropic.com, 2023-06-01
+  YTDESC_CLAUDE_FALLBACK        model id (as in the service's models.json) that answers when Claude cannot; empty = the first
+                                local model of the service that is running
+  YTDESC_CLAUDE_BILLING_RETRY_MIN   after "balance is empty" Claude is not tried again for this many minutes (10); after the
+                                top-up it comes back by itself, no restart needed
+
+When Claude fails (empty balance, bad key, overload, no network) BEFORE the first word, the same question is answered by the
+fallback model of the service and the chat shows a short notice; Claude is paused for a while and then tried again.
 """
 from __future__ import annotations
 
 import datetime
 import json
+import time
 import logging
 import os
 from typing import Any, AsyncIterator, Dict, List, Optional
@@ -28,6 +36,9 @@ log = logging.getLogger("ytdesc.claude")
 
 MODEL_ID = "claude"          # id of the entry in the service's models.json (type "external")
 _used: Dict[str, int] = {}   # "uid|date" -> answers today
+_paused: Dict[str, Any] = {"until": 0.0, "code": "", "message": ""}   # circuit breaker, in memory (a restart clears it)
+_PAUSE_MIN = {"claude_billing": 10, "claude_auth": 30, "claude_denied": 30, "claude_model": 30,
+              "claude_rate": 1, "claude_overloaded": 1, "claude_net": 1, "claude_error": 1}
 
 
 def _env(name: str, default: str = "") -> str:
@@ -50,10 +61,35 @@ def filter_models(models: Dict[str, Any]) -> Dict[str, Any]:
         if m.get("kind") == "external":
             if not (handles(m["id"]) and configured()):
                 continue
-            m = dict(m, title="%s [%s]" % (m.get("title") or m["id"], _env("YTDESC_CLAUDE_MODEL", "claude-sonnet-5-5")))
+            m = dict(m, title="%s [%s]%s" % (m.get("title") or m["id"], _env("YTDESC_CLAUDE_MODEL", "claude-sonnet-5-5"),
+                                             " - paused, a local model answers" if paused() else ""))
         ms.append(m)
     out["models"] = ms
     return out
+
+
+def paused() -> bool:
+    return time.time() < _paused["until"]
+
+
+def _pause(err: Dict[str, str]) -> None:
+    code = err.get("code", "claude_error")
+    mins = float(_env("YTDESC_CLAUDE_BILLING_RETRY_MIN", "10")) if code == "claude_billing" else _PAUSE_MIN.get(code, 1)
+    _paused.update(until=time.time() + mins * 60, code=code, message=err.get("message", ""))
+    log.warning("Claude paused for %.0f min: %s", mins, err.get("message"))
+
+
+async def _fallback_model() -> str:
+    want = _env("YTDESC_CLAUDE_FALLBACK")
+    if want:
+        return want
+    try:
+        for m in (await ytd.list_models()).get("models", []):
+            if m.get("kind") != "external" and m["id"] != "dummy" and not str(m.get("title", "")).endswith("[offline]"):
+                return m["id"]
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
 
 
 def _limit_ok(uid: str) -> bool:
@@ -164,10 +200,28 @@ class ClaudeError(Exception):
         self.err = err
 
 
+async def _fallback(user_uid, session_id, text, file_ids, why: str, resumed: bool) -> AsyncIterator[Dict[str, Any]]:
+    model = await _fallback_model()
+    if not model:
+        yield {"type": "error", "code": _paused["code"] or "claude_error", "message": why}
+        return
+    yield {"type": "notice", "text": "%s Answering with the local model (%s) for now." % (why, model)}
+    opts = {"model": model}
+    if resumed:
+        opts["resume_user"] = True
+    async for ev in ytd.send_message(user_uid, session_id, text, file_ids, opts):
+        yield ev
+
+
 async def send(user_uid: str, session_id: str, text: str, file_ids: List[str], transport=None) -> AsyncIterator[Dict[str, Any]]:
-    """Same events as ytd.send_message: started / delta / done / error."""
+    """Same events as ytd.send_message (+ notice): started / delta / done / error."""
     if not configured():
-        yield {"type": "error", "code": "claude_off", "message": "Claude is not configured on this site"}
+        async for ev in _fallback(user_uid, session_id, text, file_ids, "Claude is not configured on this site.", False):
+            yield ev
+        return
+    if paused():
+        async for ev in _fallback(user_uid, session_id, text, file_ids, _paused["message"] + ".", False):
+            yield ev
         return
     if not _limit_ok(user_uid):
         yield {"type": "error", "code": "claude_limit", "message": "The daily limit of Claude answers is reached, try tomorrow or use the local model"}
@@ -182,21 +236,24 @@ async def send(user_uid: str, session_id: str, text: str, file_ids: List[str], t
     if not msgs or msgs[-1]["role"] != "user":
         yield {"type": "error", "code": "empty", "message": "nothing to answer"}
         return
-    yield {"type": "started", "user_message_id": saved[0]["id"], "assistant_message_id": "", "model": MODEL_ID}
-    acc, end, finished = "", {}, False
+    acc, end, finished, failed, started = "", {}, False, None, False
+    yield {"type": "queued", "ahead": 0}
     try:
         async for ev in _stream(ctx["system_prompt"], msgs, transport):
             if "text" in ev:
+                if not started:
+                    started = True
+                    yield {"type": "started", "user_message_id": saved[0]["id"], "assistant_message_id": "", "model": MODEL_ID}
                 acc += ev["text"]
                 yield {"type": "delta", "text": ev["text"]}
             else:
                 end = ev["end"]
         finished = True
     except ClaudeError as e:
-        yield {"type": "error", **e.err}
+        failed = e.err
     except (httpx.TimeoutException, httpx.TransportError) as e:
         log.warning("claude transport error: %r", e)
-        yield {"type": "error", "code": "claude_net", "message": "No answer from Anthropic (network or timeout)"}
+        failed = {"code": "claude_net", "message": "No answer from Anthropic (network or timeout)"}
     finally:
         if acc.strip():
             meta = {"model": MODEL_ID, "claude_model": _env("YTDESC_CLAUDE_MODEL", "claude-sonnet-5-5")}
@@ -213,6 +270,14 @@ async def send(user_uid: str, session_id: str, text: str, file_ids: List[str], t
             if finished:
                 _count(user_uid)
                 log.info("claude answer: %s", meta.get("usage"))
+    if failed:
+        if acc.strip():                                   # broke in the middle: keep what was said, report
+            yield {"type": "error", **failed}
+            return
+        _pause(failed)                                    # nothing said yet: the local model answers this very question
+        async for ev in _fallback(user_uid, session_id, text, file_ids, failed["message"] + ".", True):
+            yield ev
+        return
     if finished and acc.strip() and res:
         m = res[0]
         yield {"type": "done", "message": m, "timecodes": list((m.get("meta") or {}).get("timecodes") or []),

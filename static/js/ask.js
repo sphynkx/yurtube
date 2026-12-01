@@ -258,6 +258,13 @@
         function handle(ev) {
           if (ev.type === 'queued') {
             setStatus(ev.ahead > 0 ? 'Waiting in queue (' + ev.ahead + ' ahead)...' : (ev.ahead < 0 ? 'Preparing the video for the model (the first answer takes longer)...' : 'Waiting...'));
+          } else if (ev.type === 'notice') {
+            var nt = document.createElement('div');
+            nt.className = 'ask-notice';
+            nt.style.cssText = 'font-size:12px;opacity:.7;font-style:italic;margin:4px 0';
+            nt.textContent = ev.text;
+            elLog.appendChild(nt);
+            elLog.scrollTop = elLog.scrollHeight;
           } else if (ev.type === 'started') {
             setStatus('');
             bubble = addMessage('assistant', []);
