@@ -23,6 +23,7 @@ Application is WIP now. Available base functional:
   * Captions generation (by [separate microservice](https://github.com/sphynkx/ytcms))
   * Converting to other video/audio formats (by [separate microservice](https://github.com/sphynkx/ytconvert))
 * Translate captions on much of languages (by [separate microservice](https://github.com/sphynkx/yttrans))
+* AI-chat about current video (like "Ask Question" button in Youtube)
 * Two Search engines ([Manticore](https://manticoresearch.com/) and Postgres FTS)
 * Comments by [separate microservice](https://github.com/sphynkx/ytcomments)
 * Notifications system
