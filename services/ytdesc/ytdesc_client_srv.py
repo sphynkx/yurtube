@@ -338,6 +338,8 @@ async def send_message(user_uid: str, session_id: str, text: str, file_ids: List
                                "assistant_message_id": ev.started.assistant_message_id, "model": ev.started.model}
                     elif k == "delta":
                         yield {"type": "delta", "text": ev.delta.text}
+                    elif k == "ping":
+                        yield {"type": "ping"}      # keeps the browser and the proxies from cutting a silent stream
                     elif k == "done":
                         yield {"type": "done", "message": _message_dict(ev.done.message),
                                "timecodes": list(ev.done.timecodes), "invalid_timecodes": list(ev.done.invalid_timecodes)}
