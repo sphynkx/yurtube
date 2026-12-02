@@ -90,6 +90,26 @@
     if (last < text.length) renderPlain(container, text.slice(last), invalid);
   }
 
+  // rewind the video player of this page; returns false when there is none
+  function seekPlayer(sec) {
+    var v = document.querySelector('.yrp-container video') || document.querySelector('video.yrp-video');
+    if (!v) return false;
+    try {
+      var d = v.duration;
+      v.currentTime = (isFinite(d) && d > 0) ? Math.min(sec, Math.max(0, d - 0.1)) : sec;
+      var pr = v.play();
+      if (pr && pr.catch) pr.catch(function () { /* autoplay may be blocked: the video is just rewound */ });
+    } catch (e) { return false; }
+    var host = v.closest('.yrp-container') || v;
+    try {
+      var r = host.getBoundingClientRect();
+      if (r.top < 0 || r.bottom > (window.innerHeight || document.documentElement.clientHeight)) {
+        host.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    } catch (e) { /* ignore */ }
+    return true;
+  }
+
   // text -> DOM: [mm:ss] become links to the video at that moment; everything else stays plain text
   function renderPlain(container, text, invalid) {
     invalid = invalid || [];
@@ -111,6 +131,15 @@
         a.target = '_blank';
         a.rel = 'noopener';
         a.textContent = m[0];
+        a.setAttribute('data-sec', String(sec));
+        a.addEventListener('click', function (ev) {
+          // on the watch page the link rewinds the player of this page; with Ctrl/Shift/middle click, or when there is
+          // no player (the /ask page), it opens the video in a new tab as before.
+          // The time is read from the clicked link itself: `sec` is a function-scope var shared by all links of a paragraph.
+          if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button) return;
+          var t = parseInt(ev.currentTarget.getAttribute('data-sec'), 10);
+          if (isFinite(t) && seekPlayer(t)) ev.preventDefault();
+        });
         container.appendChild(a);
       }
       last = m.index + m[0].length;
