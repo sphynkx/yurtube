@@ -13,11 +13,12 @@
 
 .ask-log { border: 1px solid #ddd; border-radius: 8px; padding: 10px; height: 52vh; min-height: 260px; overflow-y: auto; background: #fafafa; }
 .ask-msg { margin: 0 0 12px; display: flex; }
-.ask-msg .bubble { max-width: 85%; padding: 8px 12px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; line-height: 1.45; font-size: 14px; }
+.ask-msg .bbox { position: relative; max-width: 85%; min-width: 0; }
+.ask-msg .bubble { max-width: 100%; padding: 22px 12px 8px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; line-height: 1.45; font-size: 14px; }
 .ask-msg.user { justify-content: flex-end; }
 .ask-msg.user .bubble { background: #dff0ff; }
 .ask-msg.assistant .bubble { background: #fff; border: 1px solid #e3e3e3; }
-.ask-msg.error .bubble { background: #fde8ea; color: #8a1020; }
+.ask-msg.error .bubble { background: #fde8ea; color: #8a1020; max-width: 85%; padding-top: 8px; }
 .ask-msg .meta { font-size: 11px; color: #888; margin-top: 4px; }
 .ask-msg .att { display: inline-block; margin: 4px 6px 0 0; padding: 2px 8px; border: 1px solid #ccd; border-radius: 10px; font-size: 12px; text-decoration: none; background: #f4f6ff; }
 a.tc { font-weight: 600; text-decoration: none; background: #eef6ff; border-radius: 4px; padding: 0 3px; }
@@ -37,7 +38,7 @@ span.tc-bad { text-decoration: line-through; color: #a33; }
 
 @media (max-width: 640px) {
   .ask-log { height: 45vh; }
-  .ask-msg .bubble { max-width: 94%; }
+  .ask-msg .bbox { max-width: 94%; }
   .ask-warn { order: 5; flex-basis: 100%; }
 }
 
@@ -45,3 +46,22 @@ span.tc-bad { text-decoration: line-through; color: #a33; }
 @font-face { font-family: "Socionic"; src: url("/static/fonts/Socionic.woff") format("woff"), url("/static/fonts/Socionic.ttf") format("truetype"); font-display: swap; }
 .socio-font { font-family: "Socionic", sans-serif; font-size: 1.15em; line-height: 1; padding: 0 1px; }
 .ask-notice { font-size: 12px; opacity: .7; font-style: italic; margin: 4px 0; }
+
+/* Copy button in the top-right corner of every message block */
+.ask-copy { position: absolute; top: 3px; right: 6px; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 22px; padding: 0; border: 1px solid #d0d0d0; border-radius: 6px; background: rgba(255,255,255,.85); color: #555; cursor: pointer; opacity: .65; }
+.ask-copy:hover, .ask-copy:focus-visible { opacity: 1; background: #fff; }
+.bbox:has(.ask-typing) .ask-copy { display: none; }
+
+/* block embedded on the watch page (right column / tab) */
+.ask-embed { max-width: none; margin: 0 0 14px; }
+.ask-embed-toggle { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border: 1px solid #ccc; border-radius: 6px; background: #fff; color: #111; cursor: pointer; font: inherit; font-size: 14px; }
+.ask-embed-toggle svg { flex: 0 0 auto; }
+.ask-embed-toggle:hover:not(:disabled) { background: #f3f7ff; }
+.ask-embed-toggle:disabled { opacity: .55; cursor: not-allowed; }
+.ask-embed-panel { margin-top: 8px; }
+.ask-embed .ask-log { height: 420px; }
+.ask-embed .ask-toolbar { margin-bottom: 6px; }
+/* in a tab the tab itself is the switch: no toggle button, panel always open */
+.ask-embed.ask-in-tab .ask-embed-toggle { display: none; }
+.ask-embed.ask-in-tab .ask-embed-panel { display: block !important; margin-top: 0; }
+@media (max-width: 640px) { .ask-embed .ask-log { height: 45vh; } }

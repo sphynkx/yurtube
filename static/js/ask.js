@@ -5,6 +5,8 @@
   if (!root) return;
   var VIDEO = root.getAttribute('data-video-id');
   var IS_OWNER = root.getAttribute('data-is-owner') === '1';
+  // EMBED: block on the watch page - one chat per video and user, default model, no chat management
+  var EMBED = root.getAttribute('data-mode') === 'embed';
   var BASE = '/ask/api';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -120,9 +122,40 @@
     return BASE + '/sessions/' + encodeURIComponent(session.session_id) + '/files/' + encodeURIComponent(fid);
   }
 
+  var ICON_COPY = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>';
+  var ICON_OK = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="#1a7f37" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  var ICON_FAIL = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="#b00020" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+
+  // "Copy" button in the top-right corner of a message block: copies the whole text of the block
+  function copyText(text, btn) {
+    function done(ok) {
+      btn.innerHTML = ok ? ICON_OK : ICON_FAIL;
+      btn.title = ok ? 'Copied' : 'Copy failed';
+      setTimeout(function () { btn.innerHTML = ICON_COPY; btn.title = 'Copy this message'; }, 1500);
+    }
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      done(ok);
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+    } else {
+      fallback();
+    }
+  }
+
   function addMessage(role, parts, meta) {
     var wrap = document.createElement('div');
     wrap.className = 'ask-msg ' + role;
+    var box = document.createElement('div');
+    box.className = 'bbox';
     var bubble = document.createElement('div');
     bubble.className = 'bubble';
     var invalid = (meta && meta.invalid_timecodes) || [];
@@ -139,7 +172,16 @@
         bubble.appendChild(a);
       }
     });
-    wrap.appendChild(bubble);
+    box.appendChild(bubble);
+    var cp = document.createElement('button');
+    cp.type = 'button';
+    cp.className = 'ask-copy';
+    cp.innerHTML = ICON_COPY;
+    cp.title = 'Copy this message';
+    cp.setAttribute('aria-label', 'Copy this message');
+    cp.addEventListener('click', function () { copyText(bubble.textContent || '', cp); });
+    box.appendChild(cp);
+    wrap.appendChild(box);
     elLog.appendChild(wrap);
     elLog.scrollTop = elLog.scrollHeight;
     return bubble;
@@ -196,7 +238,7 @@
   function showSessionControls() {
     var has = !!session;
     elExport.hidden = !has;
-    elDelete.hidden = !has;
+    elDelete.hidden = EMBED || !has;
     if (has) elExport.href = BASE + '/sessions/' + encodeURIComponent(session.session_id) + '/export';
   }
 
@@ -361,6 +403,7 @@
     api('/state?v=' + encodeURIComponent(VIDEO)).then(function (j) {
       if (!j.ok) { setStatus(errText(j), true); return; }
       setStatus('');
+      IS_OWNER = !!j.is_owner;
       if (j.job && IS_OWNER) { beginJobUi(); pollJob(); }
       if (!j.description || !j.description.ready) {
         elNoDesc.hidden = false;
@@ -370,11 +413,11 @@
       }
       elNoDesc.hidden = true;
       elMain.hidden = false;
-      elRegen.hidden = !(IS_OWNER && j.can_describe);
+      elRegen.hidden = EMBED || !(IS_OWNER && j.can_describe);
 
       var models = (j.models && j.models.models) || [];
       elModel.innerHTML = '';
-      if (models.length > 1) {
+      if (!EMBED && models.length > 1) {
         elModelWrap.hidden = false;
         models.forEach(function (m) {
           var o = document.createElement('option');
@@ -384,6 +427,10 @@
         });
       }
       var list = j.sessions || [];
+      if (EMBED) {
+        // one chat: continue the most recently created one (the list comes newest-used first, so sort by creation time)
+        list = list.slice().sort(function (a, b) { return String(b.created_at || '').localeCompare(String(a.created_at || '')); });
+      }
       fillSessions(list, list.length ? list[0].session_id : '');
       if (list.length) openSession(list[0].session_id);
     });

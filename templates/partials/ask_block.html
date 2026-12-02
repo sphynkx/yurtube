@@ -1,0 +1,109 @@
+{# "Ask about the video" block for the watch page.
+   Placement is done by the script in watch.html: wide screen - right column above "Up next" (theater: right slot),
+   narrow screen - the third tab "Ask". Logged-in users: shown only when the video has a description (or the owner can
+   build one); nothing is loaded until the block is opened. Guests: the button is visible but disabled.
+   Needs: video.video_id, current_user #}
+{% if video %}
+<link rel="stylesheet" href="/static/css/ask.css?v=20261202d">
+{% set _ask_icon %}<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12z"/><path d="M12 8.2v.01M12 11v4.2" stroke-width="2.2"/></svg>{% endset %}
+{% if current_user %}
+<section class="ask-embed" id="ask-embed" hidden>
+  <div class="ask-embed-panel" id="ask-embed-panel">
+    <div id="ask-root" data-mode="embed" data-video-id="{{ video.video_id }}" data-is-owner="0" data-csrf-cookie="yt_csrf">
+      <div id="ask-status" class="ask-status"></div>
+      <button id="ask-cancel-job" type="button" hidden>Cancel generation</button>
+
+      <section id="ask-nodesc" class="ask-box" hidden>
+        <p>This video has no description yet, so there is nothing to ask about.</p>
+        <div id="ask-demo-wrap" hidden>
+          <p class="ask-hint">As the owner you can build it now. If the video has no subtitles yet, they will be generated first. A long video can take hours: the work goes on in the background and the result appears here by itself, so you can close the page.</p>
+          <button id="ask-demo-btn" type="button">Build description</button>
+        </div>
+      </section>
+
+      <section id="ask-main" hidden>
+        {# chat management lives on the /ask page; here these controls stay hidden (ask.js needs the elements to exist) #}
+        <div class="ask-toolbar">
+          <label hidden>Chat: <select id="ask-sessions"></select></label>
+          <label id="ask-model-wrap" hidden>Model: <select id="ask-model"></select></label>
+          <button id="ask-new" type="button" hidden>New chat</button>
+          <a id="ask-export" class="ask-btn-link" href="#" hidden>Download chat</a>
+          <button id="ask-delete" type="button" hidden>Delete chat</button>
+          <button id="ask-regen-btn" type="button" hidden>Rebuild description</button>
+        </div>
+
+        <div id="ask-log" class="ask-log" aria-live="polite"></div>
+
+        <div class="ask-composer">
+          <div id="ask-chips" class="ask-chips"></div>
+          <textarea id="ask-input" rows="3" maxlength="8000" placeholder="Ask a question about this video..."></textarea>
+          <div class="ask-actions">
+            <label class="ask-attach" title="Attach a file (text files are shown to the model)">
+              <input id="ask-file" type="file" hidden> Attach file
+            </label>
+            <span class="ask-warn">Enter - new line, Ctrl+Enter - send. AI can make mistakes: check important facts using the timecodes.</span>
+            <button id="ask-stop" type="button" hidden>Stop</button>
+            <button id="ask-send" type="button">Send</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</section>
+
+<script>
+(function () {
+  var box = document.getElementById('ask-embed');
+  var btn = document.getElementById('ask-open-btn');
+  if (!box || !btn) return;
+  // the tab button is in the markup AFTER this script, so it is looked up when needed, not now
+  function getTab() { return document.getElementById('tab-ask'); }
+  var vid = document.getElementById('ask-root').getAttribute('data-video-id');
+  var loaded = false;
+
+  function isNarrow() { return window.matchMedia('(max-width:1100px)').matches; }
+
+  function ensureLoaded() {
+    if (loaded) return;
+    loaded = true;
+    var s = document.createElement('script');
+    s.src = '/static/js/ask.js?v=20261202d';
+    document.body.appendChild(s);
+  }
+
+  // open/closed state lives in box.hidden; resizing the window only moves the block (see watch.html), it never closes it
+  function setOpen(open) {
+    box.hidden = !open;
+    btn.setAttribute('aria-pressed', open ? 'true' : 'false');
+    var tab = getTab();
+    if (tab) tab.hidden = !open;
+    if (open) {
+      ensureLoaded();
+      if (tab && isNarrow()) tab.click();
+    } else if (tab && tab.getAttribute('aria-selected') === 'true') {
+      var up = document.getElementById('tab-upnext');
+      if (up) up.click();
+    }
+  }
+
+  btn.addEventListener('click', function () { setOpen(box.hidden); });
+
+  // quiet check: enable the button only if there is something to ask about; any failure leaves the page as it was
+  try {
+    fetch('/ask/api/state?v=' + encodeURIComponent(vid), { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (!j || !j.ok) { btn.title = 'Not available'; return; }
+        var ready = !!(j.description && j.description.ready);
+        if (ready || (j.is_owner && j.can_describe)) {
+          btn.disabled = false;
+        } else {
+          btn.title = 'This video has no description yet';
+        }
+      })
+      .catch(function () {});
+  } catch (e) {}
+})();
+</script>
+{% endif %}
+{% endif %}
