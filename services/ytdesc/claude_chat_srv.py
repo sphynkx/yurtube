@@ -26,6 +26,7 @@ import json
 import time
 import logging
 import os
+import re
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 import httpx
@@ -145,11 +146,11 @@ def _error(status: int, body: Any) -> Dict[str, str]:
     return {"code": "claude_error", "message": msg or ("Claude API error %d" % status)}
 
 
-async def _stream(system: str, messages: List[Dict[str, str]], transport=None) -> AsyncIterator[Dict[str, Any]]:
+async def _stream(system: str, messages: List[Dict[str, str]], transport=None, max_tokens: int = 0) -> AsyncIterator[Dict[str, Any]]:
     """Yields {"text": str} pieces and, at the end, {"end": {...usage, stop_reason}}. Raises ClaudeError."""
     body: Dict[str, Any] = {
         "model": _env("YTDESC_CLAUDE_MODEL", "claude-sonnet-5-5"),
-        "max_tokens": int(_env("YTDESC_CLAUDE_MAX_TOKENS", "2000")),
+        "max_tokens": max(int(_env("YTDESC_CLAUDE_MAX_TOKENS", "2000")), int(max_tokens or 0)),   # a special context may ask for longer answers
         "stream": True,
         "messages": messages,
     }
@@ -223,11 +224,16 @@ async def send(user_uid: str, session_id: str, text: str, file_ids: List[str], t
         async for ev in _fallback(user_uid, session_id, text, file_ids, _paused["message"] + ".", False):
             yield ev
         return
-    if not _limit_ok(user_uid):
+    if not _limit_ok(user_uid) and not re.match(r"^\s*/[A-Za-z]", text or ""):      # /commands cost nothing
         yield {"type": "error", "code": "claude_limit", "message": "The daily limit of Claude answers is reached, try tomorrow or use the local model"}
         return
     try:
         saved = await ytd.append_turn(user_uid, session_id, [{"role": "user", "text": text, "file_ids": file_ids}])
+        if len(saved) == 2:                                    # a /command: the service answered it, Claude is not called
+            yield {"type": "started", "user_message_id": saved[0]["id"], "assistant_message_id": saved[1]["id"], "model": ""}
+            yield {"type": "delta", "text": saved[1]["parts"][0]["text"]}
+            yield {"type": "done", "message": saved[1], "timecodes": [], "invalid_timecodes": []}
+            return
         ctx = await ytd.build_context(user_uid, session_id)
     except ytd.YTDescError as e:
         yield {"type": "error", "code": e.code, "message": e.message}
@@ -239,7 +245,7 @@ async def send(user_uid: str, session_id: str, text: str, file_ids: List[str], t
     acc, end, finished, failed, started = "", {}, False, None, False
     yield {"type": "queued", "ahead": 0}
     try:
-        async for ev in _stream(ctx["system_prompt"], msgs, transport):
+        async for ev in _stream(ctx["system_prompt"], msgs, transport, ctx.get("max_tokens", 0)):
             if "text" in ev:
                 if not started:
                     started = True

@@ -67,8 +67,29 @@
     return (m[1] ? parseInt(m[1], 10) * 3600 : 0) + parseInt(m[2], 10) * 60 + parseInt(m[3], 10);
   }
 
-  // text -> DOM: [mm:ss] become links to the video at that moment; everything else stays plain text
+  // Socionic aspects: ONLY this exact markup of the socio profile becomes a font element, built from our own table
+  // (the model's attributes are never trusted); any other HTML stays plain text
+  var ASPECTS = { P: '\u0427\u041b', L: '\u0411\u041b', E: '\u0427\u042d', R: '\u0411\u042d', F: '\u0427\u0421', S: '\u0411\u0421', I: '\u0427\u0418', T: '\u0411\u0418' };
+  var ASPECT_RE = /<span title="([PLERFSIT]), [^"<>]{1,3}" class="socio-font">([PLERFSIT])<\/span>/g;
+
   function renderText(container, text, invalid) {
+    var last = 0, m;
+    ASPECT_RE.lastIndex = 0;
+    while ((m = ASPECT_RE.exec(text)) !== null) {
+      if (m[1] !== m[2]) continue;
+      if (m.index > last) renderPlain(container, text.slice(last, m.index), invalid);
+      var sp = document.createElement('span');
+      sp.className = 'socio-font';
+      sp.title = m[1] + ', ' + ASPECTS[m[1]];
+      sp.textContent = m[1];
+      container.appendChild(sp);
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) renderPlain(container, text.slice(last), invalid);
+  }
+
+  // text -> DOM: [mm:ss] become links to the video at that moment; everything else stays plain text
+  function renderPlain(container, text, invalid) {
     invalid = invalid || [];
     var last = 0, m;
     TC_RE.lastIndex = 0;

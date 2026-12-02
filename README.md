@@ -305,6 +305,12 @@ If Claude fails before the first word (empty balance, bad key, overload, no netw
 3. Restart `yurtube`. The chat model selector then offers "Claude (cloud, best quality) [model]". Without the key the entry is hidden. Errors (empty balance, bad key, rate limit) are shown in the chat in plain words. Usage numbers of every answer are written to the site log (`ytdesc.claude`).
 
 
+#### Chat commands and special contexts (`/socio`)
+Messages that start with `/` are commands of the chat; the service answers them itself, no model is called, and they are not part of the dialog the model sees. `/help` lists them, `/profiles` shows the available contexts, `/context` the active ones, `/off` switches everything off.
+A context ("profile") is a prepared knowledge for a special field, a Markdown file in the `profiles/` folder **of the `ytdesc` service** (`YTDESC_PROFILES_DIR`); the site does not store it. `/socio` switches on the socionics context (`profiles/socionics.md`: Model A table, method, markup of the aspects), `/socio off` switches it off. The context lives in the chat session, goes into the system prompt before the video knowledge and works with any model, but the socionics one is meant for Claude (the confirmation says so). A profile may ask for longer answers (`max_tokens`), the site takes the bigger value. To add a field, put one more `.md` file with a header (`name`, `command`, `title`, `about`, `aliases`, `recommended_model`, `max_tokens`) into the folder, no restart is needed. Confirmations are in English; for Russian set `YTDESC_COMMANDS_LANG=ru` on the service.
+The aspect markup of the socionics context (`<span title="P, ЧЛ" class="socio-font">P</span>`) is drawn with the font `static/fonts/Socionic.woff` (`.ttf` is the same font); only this exact markup is turned into a font element, any other HTML from a model is shown as plain text.
+
+
 ### Comments service (external)
 This is separate microservice for work with client side comments service. It communicates with CouchBase DB and exchanges info with app's client side part. To install and configure - see [ytcomments repo](https://github.com/sphynkx/ytcomments).
 

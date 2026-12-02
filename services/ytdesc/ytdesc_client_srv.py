@@ -324,7 +324,8 @@ async def build_context(user_uid: str, session_id: str) -> Dict[str, Any]:
             r = await stub.BuildContext(pb.BuildContextRequest(session_id=session_id, user_uid=user_uid),
                                         metadata=md, timeout=_RPC_TIMEOUT_SEC)
             meta = json_format.MessageToDict(r.meta)
-            return {"system_prompt": r.system_prompt, "messages": meta.get("messages") or [], "duration_sec": r.duration_sec}
+            return {"system_prompt": r.system_prompt, "messages": meta.get("messages") or [], "duration_sec": r.duration_sec,
+                    "max_tokens": int(meta.get("max_tokens") or 0), "profiles": meta.get("profiles") or []}
     except grpc.aio.AioRpcError as e:
         raise _wrap(e)
 

@@ -40,3 +40,8 @@ span.tc-bad { text-decoration: line-through; color: #a33; }
   .ask-msg .bubble { max-width: 94%; }
   .ask-warn { order: 5; flex-basis: 100%; }
 }
+
+/* socionics aspects (letters of the Socionic font); only drawn for the exact markup of the socio profile */
+@font-face { font-family: "Socionic"; src: url("/static/fonts/Socionic.woff") format("woff"), url("/static/fonts/Socionic.ttf") format("truetype"); font-display: swap; }
+.socio-font { font-family: "Socionic", sans-serif; font-size: 1.15em; line-height: 1; padding: 0 1px; }
+.ask-notice { font-size: 12px; opacity: .7; font-style: italic; margin: 4px 0; }
