@@ -397,8 +397,14 @@ def test_claude_chat(monkeypatch):
     assert all("/socio" not in str(m["content"]) for m in seen["body"]["messages"])      # commands are not in the model's dialog
     ev = talk("/socio off")
     assert "switched off" in ev[-2]["text"]
+    ev = talk("/sociotype Вика; ведущая; гипотеза: Жуков")                 # a template command goes to Claude as an ordinary question
+    assert seen["key"] == "sk-test-key" and "=== ACTIVE CONTEXT ===" in seen["body"]["system"][0]["text"] and seen["body"]["max_tokens"] == 8000
+    assert "Типируемая персона: Вика" in seen["body"]["messages"][-1]["content"] and ev[-1]["type"] == "done"
+    h = client.get("/ask/api/sessions/%s/history" % sid).json()["messages"]
+    assert [m for m in h if m["role"] == "user"][-1]["parts"][0]["text"].startswith("/sociotype Вика")   # the chat shows what was typed
+    talk("/socio off")
     talk("Plain question again")
-    assert "ACTIVE CONTEXT" not in seen["body"]["system"][0]["text"] and seen["body"]["max_tokens"] == 2000
+    assert "=== ACTIVE CONTEXT ===" not in seen["body"]["system"][0]["text"] and seen["body"]["max_tokens"] == 2000
 
     monkeypatch.setenv("YTDESC_CLAUDE_DAILY_LIMIT", "2")    # cost guard
     ev = talk("One more?")
