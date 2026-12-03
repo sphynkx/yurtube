@@ -4,7 +4,7 @@
    build one); nothing is loaded until the block is opened. Guests: the button is visible but disabled.
    Needs: video.video_id, current_user #}
 {% if video %}
-<link rel="stylesheet" href="/static/css/ask.css?v=20261202f">
+<link rel="stylesheet" href="/static/css/ask.css?v=20261203a">
 {% set _ask_icon %}<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.6A8 8 0 1 1 21 12z"/><path d="M12 8.2v.01M12 11v4.2" stroke-width="2.2"/></svg>{% endset %}
 {% if current_user %}
 <section class="ask-embed" id="ask-embed" hidden>
@@ -67,7 +67,7 @@
     if (loaded) return;
     loaded = true;
     var s = document.createElement('script');
-    s.src = '/static/js/ask.js?v=20261202f';
+    s.src = '/static/js/ask.js?v=20261203a';
     document.body.appendChild(s);
   }
 
@@ -94,11 +94,12 @@
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (j) {
         if (!j || !j.ok) { btn.title = 'Not available'; return; }
+        // only a finished description (manifest.json is written last) enables the button; building it is done on the /ask page
         var ready = !!(j.description && j.description.ready);
-        if (ready || (j.is_owner && j.can_describe)) {
+        if (ready) {
           btn.disabled = false;
         } else {
-          btn.title = 'This video has no description yet';
+          btn.title = 'The description of this video is not ready yet';
         }
       })
       .catch(function () {});
