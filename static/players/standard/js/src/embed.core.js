@@ -247,16 +247,14 @@ function mountOne(host, tpl, PLAYER_BASE){
   const video = root.querySelector('.yrp-video');
   const source = video.querySelector('source');
 
-  // Speaker colours (diarization): palette rotated per video; used by ::cue(.spkN) in CSS
+  // Speaker colours (diarization): used by ::cue(.spkN) in CSS; speaker 1 is teal-green, up to 32 speakers
   (function applySpeakerPalette() {
     try {
-      const pal = ['#ffd54f', '#4fc3f7', '#81c784', '#f48fb1', '#ffb74d', '#ba68c8', '#4db6ac', '#e57373'];
-      const vid = String(root.getAttribute('data-video-id') || '');
-      if (!vid) return;
-      let h = 5381;
-      for (let i = 0; i < vid.length; i++) h = ((h * 33) ^ vid.charCodeAt(i)) >>> 0;
-      const shift = h % pal.length;
-      for (let n = 0; n < pal.length; n++) video.style.setProperty('--yrp-spk' + (n + 1), pal[(n + shift) % pal.length]);
+      const base = ['#4db6ac', '#ffd54f', '#5c9dff', '#f48fb1', '#81c784', '#ffb74d', '#ba68c8', '#e57373', '#aed581', '#7986cb', '#ff8a65', '#b39ddb', '#dce775', '#a1887f', '#f06292', '#90a4ae'];
+      for (let n = 1; n <= 32; n++) {
+        const c = n <= base.length ? base[n - 1] : 'hsl(' + Math.round(((n - base.length - 1) * 137.508 + 20) % 360) + ', 60%, 70%)';
+        video.style.setProperty('--yrp-spk' + n, c);
+      }
     } catch (e) {}
   })();
   const centerBtn = root.querySelector('.yrp-center-play');

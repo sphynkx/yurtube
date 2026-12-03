@@ -76,33 +76,27 @@ export function applyTrackModes(video, activeTrackIndex, overlayActive) {
 
 /**
  * Speaker colours (diarization). Captions may contain <c.spkN>..</c> tags
- * (N = 1..8, numbered by first appearance in the video). The palette is rotated
- * per video (hash of video id) so different videos get different colour order.
- * Defaults for the same (unrotated) palette are also in the player CSS.
+ * (N = 1..32, numbered by first appearance in the video). The first 16 colours are fixed
+ * (speaker 1 is always teal-green), further ones are generated on the golden angle of the hue
+ * circle. Same colours as the fallbacks in the player CSS.
  */
-const SPK_PALETTE = ['#ffd54f', '#4fc3f7', '#81c784', '#f48fb1', '#ffb74d', '#ba68c8', '#4db6ac', '#e57373'];
+const SPK_BASE = ['#4db6ac', '#ffd54f', '#5c9dff', '#f48fb1', '#81c784', '#ffb74d', '#ba68c8', '#e57373', '#aed581', '#7986cb', '#ff8a65', '#b39ddb', '#dce775', '#a1887f', '#f06292', '#90a4ae'];
+const SPK_MAX = 32;
 
-function _spkShift(videoId) {
-  const s = String(videoId || '');
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
-  return h % SPK_PALETTE.length;
+function spkColor(n) {
+  if (n <= SPK_BASE.length) return SPK_BASE[n - 1];
+  const h = Math.round(((n - SPK_BASE.length - 1) * 137.508 + 20) % 360);
+  return 'hsl(' + h + ', 60%, 70%)';
 }
 
 /**
- * Set CSS variables --yrp-spk1..8 on the element (once per element)
+ * Set CSS variables --yrp-spk1..32 on the element (once per element)
  */
 function applySpeakerPalette(el) {
   if (!el || el.__yrpSpkPal) return;
   el.__yrpSpkPal = true;
   try {
-    const holder = el.closest ? el.closest('[data-video-id]') : null;
-    const vid = holder ? holder.getAttribute('data-video-id') : '';
-    if (!vid) return;
-    const shift = _spkShift(vid);
-    for (let n = 0; n < SPK_PALETTE.length; n++) {
-      el.style.setProperty('--yrp-spk' + (n + 1), SPK_PALETTE[(n + shift) % SPK_PALETTE.length]);
-    }
+    for (let n = 1; n <= SPK_MAX; n++) el.style.setProperty('--yrp-spk' + n, spkColor(n));
   } catch {}
 }
 
