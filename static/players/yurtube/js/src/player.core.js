@@ -1407,7 +1407,23 @@ export function wire(root, startAt, DEBUG, hooks, startFromUrl, BASE, media) {
     });
   });
 
+  // The browser fires "synthetic" mouse events when the layout changes under a motionless pointer (the subtitle
+  // overlay moves, the captions change). They carry the same coordinates: they must not wake the controls up,
+  // otherwise the panel never hides (and, in the fullscreen, the cursor never disappears).
+  let lastPtrX = null, lastPtrY = null, lastPtrEv = null, lastPtrRes = true;
+  function pointerMoved(e) {
+    if (!e || typeof e.clientX !== 'number') return true;      // touch and keyboard: always counts
+    if (e === lastPtrEv) return lastPtrRes;                    // the same event seen by several listeners
+    lastPtrRes = (lastPtrX === null) || e.clientX !== lastPtrX || e.clientY !== lastPtrY;
+    lastPtrEv = e; lastPtrX = e.clientX; lastPtrY = e.clientY;
+    return lastPtrRes;
+  }
+  function onPointerActivity(e) {
+    if (pointerMoved(e)) showControls();
+  }
+
   function onDocMove(e) {
+    if (!pointerMoved(e)) return;
     const r = root.getBoundingClientRect();
     if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) showControls();
   }
@@ -1415,9 +1431,9 @@ export function wire(root, startAt, DEBUG, hooks, startFromUrl, BASE, media) {
   document.addEventListener('pointermove', onDocMove, { passive: true });
 
   ['mousemove', 'pointermove', 'mouseenter', 'mouseover', 'touchstart'].forEach(function (evName) {
-    root.addEventListener(evName, function () { try { root.focus(); } catch {} showControls(); }, { passive: true });
-    video && video.addEventListener(evName, showControls, { passive: true });
-    centerPlay && centerPlay.addEventListener(evName, showControls, { passive: true });
+    root.addEventListener(evName, function (e) { if (!pointerMoved(e)) return; try { root.focus(); } catch {} showControls(); }, { passive: true });
+    video && video.addEventListener(evName, onPointerActivity, { passive: true });
+    centerPlay && centerPlay.addEventListener(evName, onPointerActivity, { passive: true });
   });
 
   function updateFsHoverBinding() {

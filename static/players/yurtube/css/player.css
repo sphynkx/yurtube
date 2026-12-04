@@ -246,6 +246,16 @@
   height: 100%;
 }
 
+/* Fullscreen: no rounded corners (they showed the page background in the corners) and a black backdrop */
+.yrp-container:fullscreen,
+.yrp-container:fullscreen .yrp-video-wrap,
+.yrp-container:fullscreen .yrp-video { border-radius: 0; }
+.yrp-container:fullscreen::backdrop { background: #000; }
+
+/* Fullscreen: the cursor disappears together with the controls */
+.yrp-container:fullscreen.autohide,
+.yrp-container:fullscreen.autohide * { cursor: none !important; }
+
 .yrp-container:fullscreen .yrp-video-wrap { width: 100%; height: 100%; }
 .yrp-container:fullscreen .yrp-video { width: 100%; height: 100%; max-height: none; object-fit: contain; }
 
