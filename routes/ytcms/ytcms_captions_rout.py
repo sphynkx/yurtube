@@ -16,6 +16,7 @@ from db.ytsprites.ytsprites_db import fetch_video_storage_path
 from db.ytcms.captions_db import set_video_captions, reset_video_captions, get_video_captions_status
 from utils.security_ut import get_current_user
 from services.ytcms.speaker_propagate_srv import propagate_to_translations
+from services.ytcms.ytcms_job_srv import find_active_job, remember_job
 
 from services.ytcms.ytcms_client_srv import (
     submit_storage_job,
@@ -129,10 +130,18 @@ async def captions_process(
         if not storage_rel:
             return JSONResponse({"ok": False, "error": "storage_missing"}, status_code=404)
 
-        await reset_video_captions(conn, video_id)
-        _clear_job_state(video_id)
+        # a job of this video is still going (ytcms cannot cancel it, a second one would only wait behind it
+        # and then overwrite the same captions): show that one instead of starting another
+        active = await find_active_job(conn, video_id)
+        if active is None:
+            await reset_video_captions(conn, video_id)
+            _clear_job_state(video_id)
     finally:
         await release_conn(conn)
+
+    if active is not None:
+        _set_job_state(video_id, status="wait", percent=-1, job_id=active[0], job_server=active[1])
+        return RedirectResponse(url=f"/manage/video/{video_id}/media", status_code=303)
 
     try:
         job_id, job_server = await asyncio.to_thread(
@@ -145,6 +154,7 @@ async def captions_process(
             num_speakers=_parse_num_speakers(num_speakers),
             diarize_model=_parse_diarize_model(diarize_model),
         )
+        await remember_job(video_id, job_id, job_server, lang)
         _set_job_state(video_id, status="wait", percent=-1, job_id=job_id, job_server=job_server)
     except Exception as e:
         print(f"[YTCMS] submit failed video_id={video_id}: {e}")
@@ -330,10 +340,16 @@ async def captions_retry(
         if not storage_rel:
             raise HTTPException(status_code=404, detail="storage_missing")
 
-        await reset_video_captions(conn, video_id)
-        _clear_job_state(video_id)
+        active = await find_active_job(conn, video_id)      # see captions_process
+        if active is None:
+            await reset_video_captions(conn, video_id)
+            _clear_job_state(video_id)
     finally:
         await release_conn(conn)
+
+    if active is not None:
+        _set_job_state(video_id, status="wait", percent=-1, job_id=active[0], job_server=active[1])
+        return RedirectResponse(url=f"/manage/video/{video_id}/media", status_code=303)
 
     try:
         job_id, job_server = await asyncio.to_thread(
@@ -346,6 +362,7 @@ async def captions_retry(
             num_speakers=_parse_num_speakers(num_speakers),
             diarize_model=_parse_diarize_model(diarize_model),
         )
+        await remember_job(video_id, job_id, job_server, lang)
         _set_job_state(video_id, status="wait", percent=-1, job_id=job_id, job_server=job_server)
     except Exception as e:
         print(f"[YTCMS] retry submit failed video_id={video_id}: {e}")

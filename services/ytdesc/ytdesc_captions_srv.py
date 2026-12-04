@@ -22,6 +22,7 @@ from services.ytcms.ytcms_client_srv import (
     get_status as ytcms_get_status,
     get_result as ytcms_get_result,
 )
+from services.ytcms.ytcms_job_srv import find_active_job, remember_job
 from services.ytcms.ytcms_proto import ytcms_pb2
 
 log = logging.getLogger("ytdesc.captions")
@@ -69,9 +70,19 @@ async def ensure_captions(storage: Any, storage_rel: str, video: Dict[str, Any])
     vid = str(video.get("video_id") or "")
     yield {"type": "progress", "stage": "captions", "percent": -1, "message": "submitting"}
     try:
-        # same idempotency key as on the captions page: a repeated click joins the job that is already running
-        job_id, job_server = await asyncio.to_thread(
-            submit_storage_job, video_id=vid, storage_rel=rel, lang="auto", task="transcribe")
+        # the subtitles of this video may already be generating (started from the captions page): wait for that job,
+        # do not queue a second one (ytcms cannot cancel it and both would write the same captions.vtt)
+        conn = await get_conn()
+        try:
+            active = await find_active_job(conn, vid)
+        finally:
+            await release_conn(conn)
+        if active:
+            job_id, job_server = active
+        else:
+            job_id, job_server = await asyncio.to_thread(
+                submit_storage_job, video_id=vid, storage_rel=rel, lang="auto", task="transcribe")
+            await remember_job(vid, job_id, job_server, "auto")
     except Exception as e:
         log.exception("captions submit failed: video=%s", vid)
         yield {"type": "error", "code": "captions_submit_failed", "message": "cannot start the subtitles generation: %s" % str(e)[:160]}
