@@ -15,6 +15,7 @@ import hashlib
 import inspect
 import io
 import json
+import logging
 import os
 import re
 import zipfile
@@ -24,6 +25,8 @@ from services.ytdesc import ytdesc_client_srv as client
 
 DESC_DIR = "description"
 _FILE, _DIR = 1, 2
+
+log = logging.getLogger("yurtube.ytdesc")
 
 # signature of the folder (path,size,mtime...) -> tree hash; avoids re-reading unchanged files
 _hash_cache: Dict[str, Tuple[tuple, str]] = {}
@@ -290,6 +293,15 @@ async def unpack_result(storage, storage_rel: str, zdata: bytes) -> List[str]:
         if "/" in n:
             await _aw(storage.mkdirs(os.path.join(base, os.path.dirname(n)), exist_ok=True))
         await _write_bytes(storage, os.path.join(base, n), z.read(n))
+    # files of the previous description that the new one does not have would stay and be fed to the chat as knowledge;
+    # removed only now, when the new files and manifest.json are already in place
+    try:
+        keep = set(names)
+        for f in await list_files(storage, storage_rel):
+            if f["path"] not in keep:
+                await _aw(storage.remove(os.path.join(base, f["path"])))
+    except Exception:
+        log.warning("description of %s: stale files were not removed", storage_rel, exc_info=True)
     return names
 
 

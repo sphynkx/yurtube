@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from typing import List, Optional
@@ -18,12 +19,22 @@ class YTDescServer:
         return f"{'grpcs://' if self.tls else ''}{self.host}:{self.port}"
 
 
+_log = logging.getLogger("yurtube.config")
+_warned: set = set()
+
+
 def _parse_int(val: str, default_int: int) -> int:
+    s = str(val).strip()
     try:
-        n = int(str(val).strip())
-        return n if n > 0 else default_int
+        n = int(s)
+        if n > 0:
+            return n
     except Exception:
-        return default_int
+        pass
+    if s and s not in _warned:      # a typo in a port silently turned into the default one: say it in the log (once)
+        _warned.add(s)
+        _log.warning("config: %r is not a valid port, the default %s is used (check the server list: host:port@token)", s, default_int)
+    return default_int
 
 
 def _parse_addr(raw: str, default_port: int) -> tuple[str, int]:
