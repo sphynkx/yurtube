@@ -3,6 +3,7 @@ from fastapi import APIRouter, Request, Query, HTTPException, Path
 from fastapi.responses import StreamingResponse
 import os
 import re
+from email.utils import formatdate
 
 from services.ytstorage.base_srv import StorageClient
 
@@ -35,21 +36,47 @@ def _cache_control_for(content_type: str) -> Optional[str]:
     return "no-store"
 
 
-async def _get_size(storage: StorageClient, rel: str) -> Optional[int]:
+async def _get_meta(storage: StorageClient, rel: str) -> Tuple[Optional[int], Optional[int], Optional[str]]:
+    """(size, mtime_ms, etag) of the file; any of them may be None."""
     try:
         st = storage.stat(rel)
         if hasattr(st, "__await__"):  # async
             st = await st
+        mt: Optional[int] = None
+        et: Optional[str] = None
         # st is a dict for remote, or tuple(size, mtime) for local
         if isinstance(st, dict):
             sz = int(st.get("size_bytes", -1))
+            try:
+                mt = int(st.get("updated_at_ms") or 0) or None
+            except Exception:
+                mt = None
+            et = (st.get("etag") or None)
         elif isinstance(st, tuple) and len(st) >= 1:
             sz = int(st[0])
+            if len(st) >= 2:
+                try:
+                    mt = int(float(st[1]) * 1000) or None
+                except Exception:
+                    mt = None
         else:
             sz = -1
-        return sz if sz >= 0 else None
+        return (sz if sz >= 0 else None), mt, et
     except Exception:
-        return None
+        return None, None, None
+
+
+def _validators(ct: str, size: Optional[int], mtime_ms: Optional[int], etag: Optional[str]) -> dict:
+    """
+    ETag + Last-Modified for videos. Without them a browser cannot tell that the pieces of the file it keeps in its
+    cache (Range requests are cached piece by piece) belong to another version of the file: after the file is
+    replaced/re-encoded under the same URL playback stalls at some offset until the site data is cleared.
+    No Cache-Control here on purpose: nginx would stop caching the video.
+    """
+    if not ct.startswith("video/") or size is None or not mtime_ms:
+        return {}
+    tag = str(etag).strip('"') if etag else "%x-%x" % (size, mtime_ms)
+    return {"ETag": '"%s"' % tag, "Last-Modified": formatdate(mtime_ms / 1000.0, usegmt=True)}
 
 
 def _parse_range(hval: Optional[str], size: Optional[int]) -> Optional[Tuple[int, int]]:
@@ -90,7 +117,7 @@ def _parse_range(hval: Optional[str], size: Optional[int]) -> Optional[Tuple[int
         return (s, e)
 
 
-async def _stream_full(storage: StorageClient, rel: str, ct: str, size: Optional[int]) -> StreamingResponse:
+async def _stream_full(storage: StorageClient, rel: str, ct: str, size: Optional[int], extra: Optional[dict] = None) -> StreamingResponse:
     async def _aiter() -> AsyncIterator[bytes]:
         # Support both async and sync readers
         try:
@@ -116,10 +143,12 @@ async def _stream_full(storage: StorageClient, rel: str, ct: str, size: Optional
     cc = _cache_control_for(ct)
     if cc:
         headers["Cache-Control"] = cc
+    if extra:
+        headers.update(extra)
     return StreamingResponse(_aiter(), media_type=ct, headers=headers, status_code=200)
 
 
-async def _stream_range(storage: StorageClient, rel: str, ct: str, size: int, rng: Tuple[int, int]) -> StreamingResponse:
+async def _stream_range(storage: StorageClient, rel: str, ct: str, size: int, rng: Tuple[int, int], extra: Optional[dict] = None) -> StreamingResponse:
     start, end = rng
     length = end - start + 1
 
@@ -156,6 +185,8 @@ async def _stream_range(storage: StorageClient, rel: str, ct: str, size: int, rn
     cc = _cache_control_for(ct)
     if cc:
         headers["Cache-Control"] = cc
+    if extra:
+        headers.update(extra)
     return StreamingResponse(_aiter(), media_type=ct, headers=headers, status_code=206)
 
 
@@ -166,16 +197,17 @@ async def _serve(request: Request, raw_path: str) -> StreamingResponse:
     storage: StorageClient = request.app.state.storage
     ct = _content_type_for(rel)
 
-    size = await _get_size(storage, rel)
+    size, mtime_ms, etag = await _get_meta(storage, rel)
+    extra = _validators(ct, size, mtime_ms, etag)
     # Parse Range if present and we know size
     rng_hdr = request.headers.get("range") or request.headers.get("Range")
     rng = _parse_range(rng_hdr, size)
 
     if rng and size is not None:
-        return await _stream_range(storage, rel, ct, size, rng)
+        return await _stream_range(storage, rel, ct, size, rng, extra)
 
     # Fallback: full stream
-    return await _stream_full(storage, rel, ct, size)
+    return await _stream_full(storage, rel, ct, size, extra)
 
 
 @router.get("/file")
