@@ -472,44 +472,16 @@
     generating = true;
     elDemoBtn.disabled = true; elRegen.disabled = true;
     setStatus('Building description...');
-    var ok = false;
+    // the server starts the work in the background (it may wait for the subtitles for hours) and answers at once;
+    // the progress comes from the status, so the page can be closed or reloaded
     fetch(BASE + '/describe', withCsrf({
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ v: VIDEO })
     })).then(function (resp) {
-      if (!resp.ok || !resp.body) {
-        return resp.json().catch(function () { return {}; }).then(function (j) { throw new Error(errText(j) || ('HTTP ' + resp.status)); });
-      }
-      var reader = resp.body.getReader(), dec = new TextDecoder('utf-8'), buf = '';
-      function handle(ev) {
-        if (ev.type === 'queued') {
-          setStatus(ev.ahead > 0 ? 'Waiting in queue (' + ev.ahead + ' ahead)...' : 'Waiting...');
-        } else if (ev.type === 'progress') {
-          if (ev.stage === 'captions') setStatus(ev.percent >= 0 ? 'Generating subtitles: ' + ev.percent + '%' : (ev.message === 'queued' ? 'Subtitles: waiting in queue...' : 'Generating subtitles...'));
-          else if (ev.stage === 'windows') setStatus('Summarizing fragments: ' + ev.done + ' / ' + ev.total);
-          else if (ev.stage === 'summary') setStatus('Writing the overview...');
-          else if (ev.stage === 'transcript' || ev.stage === 'inputs') setStatus('Preparing the transcript...');
-        } else if (ev.type === 'job' || ev.type === 'done') {
-          ok = true;
-        } else if (ev.type === 'error') {
-          throw new Error(ev.message || ev.code || 'error');
-        }
-      }
-      function pump() {
-        return reader.read().then(function (r) {
-          if (r.done) return;
-          buf += dec.decode(r.value, { stream: true });
-          var nl;
-          while ((nl = buf.indexOf('\n')) >= 0) {
-            var line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
-            if (line) { try { handle(JSON.parse(line)); } catch (e) { if (e instanceof SyntaxError) continue; throw e; } }
-          }
-          return pump();
-        });
-      }
-      return pump();
+      return resp.json().catch(function () { return {}; }).then(function (j) {
+        if (!resp.ok || !j.ok) throw new Error(errText(j) || ('HTTP ' + resp.status));
+      });
     }).then(function () {
       generating = false;
-      if (!ok) { elDemoBtn.disabled = false; elRegen.disabled = false; setStatus('Description was not finished', true); return; }
       beginJobUi();
       pollJob();
     }).catch(function (e) {
@@ -531,6 +503,7 @@
     if (j.state === 'queued') return (j.queue_ahead > 0 ? 'Waiting in queue (' + j.queue_ahead + ' ahead)...' : 'Waiting for the start...') + tail;
     if (j.state === 'finalizing') return 'Saving the result...';
     var p = j.percent >= 0 ? ': ' + j.percent + '%' : '...';
+    if (j.stage === 'captions') return (j.percent >= 0 ? 'Generating subtitles: ' + j.percent + '%' : (j.message === 'queued' ? 'Subtitles: waiting in queue...' : 'Generating subtitles...')) + ' The description starts after them' + tail;
     if (j.stage === 'download') return 'Downloading the video' + p + tail;
     if (j.stage === 'audio') return 'Analyzing the sound' + p + tail;
     if (j.stage === 'events') return 'Listening for laughter and other sounds: ' + j.done + ' / ' + j.total + tail;

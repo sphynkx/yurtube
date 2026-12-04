@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from typing import Any, Dict, Optional, Set, Tuple
 
 from db import get_conn, release_conn
@@ -27,6 +28,77 @@ _MAX_BAD_RESULTS = 3
 
 _finalizing: Set[Tuple[str, str]] = set()
 _bad_results: Dict[Tuple[str, str], int] = {}
+
+# The phase BEFORE the service gets the job: the engine prepares the inputs and, if the subtitles are missing, waits for
+# the ytcms job (hours on a long video). It runs in the background, not inside the request of a page: the page can be
+# closed or reloaded, it sees the phase through the status and can cancel it. The ytcms job itself is never canceled here.
+_prep: Dict[str, Dict[str, Any]] = {}
+_PREP_ERROR_TTL_SEC = 3600
+
+
+def prep_active(video_id: str) -> bool:
+    e = _prep.get(video_id)
+    return bool(e and e.get("task") is not None and not e["task"].done())
+
+
+def prep_view(video_id: str) -> Optional[Dict[str, Any]]:
+    """State of the preparation phase in the format of the job status, or None."""
+    e = _prep.get(video_id)
+    if not e:
+        return None
+    if prep_active(video_id):
+        return {"job_id": "", "state": "running", "stage": "captions", "percent": e.get("percent", -1), "done": 0, "total": 0,
+                "message": e.get("message", ""), "queue_ahead": 0}
+    if e.get("error") and time.time() - e.get("ts", 0) < _PREP_ERROR_TTL_SEC:
+        return {"state": "failed", "error": e["error"]}
+    _prep.pop(video_id, None)
+    return None
+
+
+async def begin(storage: Any, video: Dict[str, Any], model: str = "") -> bool:
+    """Starts the description in the background. False if the preparation of this video is already going."""
+    vid = str(video.get("video_id") or "")
+    if prep_active(vid):
+        return False
+    entry: Dict[str, Any] = {"percent": -1, "message": "submitting", "error": "", "ts": time.time(), "task": None}
+    _prep[vid] = entry
+
+    async def run() -> None:
+        try:
+            async for ev in ydesc.start_job(storage, video["storage_path"], video, model, force=True):
+                if ev.get("type") == "progress":
+                    entry["percent"] = ev.get("percent", -1)
+                    entry["message"] = ev.get("message", "")
+                elif ev.get("type") == "error":
+                    entry["error"] = str(ev.get("message") or ev.get("code") or "error")
+                    entry["ts"] = time.time()
+                    return
+                elif ev.get("type") == "job":      # the service has the job now: its own status takes over
+                    if _prep.get(vid) is entry:
+                        _prep.pop(vid, None)
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.exception("description start failed: video=%s", vid)
+            entry["error"] = str(e)[:200] or "internal error"
+            entry["ts"] = time.time()
+
+    entry["task"] = asyncio.create_task(run())
+    return True
+
+
+def cancel_prep(video_id: str) -> bool:
+    """Stops the waiting for the subtitles / the preparation. The subtitles job in ytcms goes on."""
+    e = _prep.get(video_id)
+    if not e:
+        return False
+    t = e.get("task")
+    _prep.pop(video_id, None)
+    if t is not None and not t.done():
+        t.cancel()
+        return True
+    return False
 
 
 async def _load_video(video_id: str) -> Optional[Dict[str, Any]]:
@@ -74,9 +146,12 @@ async def finalize(job: Dict[str, Any], storage: Any) -> bool:
 
 async def status_for_video(storage: Any, video_id: str) -> Dict[str, Any]:
     """State of the latest job of the video; a finished job is picked up on the spot."""
+    pv = prep_view(video_id)
+    if pv and pv["state"] == "running":
+        return pv
     jobs = await client.list_jobs(video_id)
     if not jobs:
-        return {"state": "none"}
+        return pv or {"state": "none"}
     j = max(jobs, key=lambda x: x["created_at"])
     if j["state"] == "done":
         ok = await finalize(j, storage)

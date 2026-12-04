@@ -144,8 +144,11 @@ async def ask_state(request: Request, v: str = "") -> Any:
         out["can_describe"] = bool(out["is_owner"]) and video.get("processing_status") == "ready"
         if out["is_owner"]:
             try:
+                pv = yjobs.prep_view(v)
+                if pv and pv["state"] == "running":
+                    out["job"] = {k: pv[k] for k in ("job_id", "state", "stage", "percent", "done", "total", "message", "queue_ahead")}
                 jobs = [j for j in await ytd.list_jobs(v) if j["state"] in ("queued", "running")]
-                if jobs:
+                if jobs and "job" not in out:
                     out["job"] = {k: jobs[-1][k] for k in ("job_id", "state", "stage", "percent", "done", "total", "message", "queue_ahead")}
             except Exception:
                 pass
@@ -157,12 +160,12 @@ async def ask_state(request: Request, v: str = "") -> Any:
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
-_gen_running: set = set()
-
-
 @router.post("/ask/api/describe")
 async def ask_describe(request: Request) -> Any:
-    """Owner starts (or restarts) the generation of the description. Streams NDJSON progress events."""
+    """
+    Owner starts (or restarts) the generation of the description. Returns at once: the preparation (including the wait for
+    the subtitles) goes on in the background, the progress is in /ask/api/describe/status.
+    """
     if not await _csrf_ok(request):
         return _err("csrf", "csrf token is invalid", 403)
     body = await request.json()
@@ -174,24 +177,18 @@ async def ask_describe(request: Request) -> Any:
         return _err("forbidden", "only the owner can do it", 403)
     if not ytd.is_enabled():
         return _err("disabled", "Ask question is not configured on this server", 503)
-    if v in _gen_running:
-        return _err("busy", "the description of this video is being generated right now", 409)
+    busy = _err("busy", "the description of this video is being generated right now", 409)
+    if yjobs.prep_active(v):
+        return busy
+    try:
+        if any(j["state"] in ("queued", "running") for j in await ytd.list_jobs(v)):
+            return busy
+    except ytd.YTDescError as e:
+        return _ytd_err(e)
     model = str(body.get("model") or "")
-    storage = request.app.state.storage
-
-    async def gen() -> AsyncIterator[bytes]:
-        _gen_running.add(v)
-        try:
-            async for ev in ydesc.start_job(storage, video["storage_path"], video, model, force=True):
-                yield (json.dumps(ev, ensure_ascii=False) + "\n").encode("utf-8")
-        except Exception as e:
-            log.exception("describe failed: video=%s", v)
-            yield (json.dumps({"type": "error", "code": "internal", "message": str(e)[:200]}) + "\n").encode("utf-8")
-        finally:
-            _gen_running.discard(v)
-
-    return StreamingResponse(gen(), media_type="application/x-ndjson",
-                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+    if not await yjobs.begin(request.app.state.storage, video, model):
+        return busy
+    return JSONResponse({"ok": True, "started": True}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/ask/api/describe/status")
@@ -220,6 +217,7 @@ async def ask_describe_cancel(request: Request) -> Any:
     if str(video.get("author_uid")) != user["user_uid"]:
         return _err("forbidden", "only the owner can do it", 403)
     try:
+        yjobs.cancel_prep(v)       # waiting for the subtitles / preparation (the subtitles job itself goes on)
         for j in await ytd.list_jobs(v):
             if j["state"] in ("queued", "running"):
                 await ytd.cancel_job(j["server"], j["job_id"])
