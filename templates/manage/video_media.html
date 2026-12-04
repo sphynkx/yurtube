@@ -90,7 +90,7 @@
 		<div style="font-size:12px; color:#555; margin-bottom:6px;">
 		Server: <code>{{ active_cms_server["host"] or "unknown" }}:{{ active_cms_server["port"] or "0" }}</code><br>
 		Instance ID: <code>{{ active_cms_server["instance_id"] or "-" }}</code><br>
-		Model: <code>{{ active_cms_server["model"] or "unknown" }}</code><br>
+		Speech model: <code>{{ active_cms_server["model"] or "unknown" }}</code><br>
 		</div>
       <div class="alert" style="font-size:13px; white-space:pre-line; margin-bottom:10px;">
 Set lang code in ISO format (2 symbols), or
@@ -111,7 +111,7 @@ NOTE: Captions generation may take a long time.
           </label>
           <label style="font-size:12px;" title="Leave empty to detect automatically; if you know how many people speak, enter it - it is more reliable">Speakers: <input name="num_speakers" type="number" min="1" max="8" placeholder="auto" style="width:60px;"></label>
           {% if active_cms_server["diarization_models"]|length > 1 %}
-          <label style="font-size:12px;" title="Speaker recognition model. Different models separate voices differently - try another one if the colours are wrong">Model: <select name="diarize_model" {{ '' if active_cms_server["diarization"] else 'disabled' }}>
+          <label style="font-size:12px;" title="Speaker recognition model. Different models separate voices differently - try another one if the colours are wrong">Speaker model: <select name="diarize_model" {{ '' if active_cms_server["diarization"] else 'disabled' }}>
             {% for m in active_cms_server["diarization_models"] %}<option value="{{ m["id"] }}" {{ 'selected' if m["default"] else '' }}>{{ m["title"] }}</option>{% endfor %}
           </select></label>
           {% endif %}
@@ -128,7 +128,7 @@ NOTE: Captions generation may take a long time.
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <label style="font-size:12px;" title="Leave empty to detect automatically">Speakers: <input name="num_speakers" type="number" min="1" max="8" placeholder="auto" style="width:60px;"></label>
           {% if active_cms_server["diarization_models"]|length > 1 %}
-          <label style="font-size:12px;" title="Speaker recognition model. Different models separate voices differently - try another one if the colours are wrong">Model: <select name="diarize_model" {{ '' if active_cms_server["diarization"] else 'disabled' }}>
+          <label style="font-size:12px;" title="Speaker recognition model. Different models separate voices differently - try another one if the colours are wrong">Speaker model: <select name="diarize_model" {{ '' if active_cms_server["diarization"] else 'disabled' }}>
             {% for m in active_cms_server["diarization_models"] %}<option value="{{ m["id"] }}" {{ 'selected' if m["default"] else '' }}>{{ m["title"] }}</option>{% endfor %}
           </select></label>
           {% endif %}
@@ -149,7 +149,7 @@ NOTE: Captions generation may take a long time.
           </label>
           <label style="font-size:12px;" title="Leave empty to detect automatically; if you know how many people speak, enter it - it is more reliable">Speakers: <input name="num_speakers" type="number" min="1" max="8" placeholder="auto" style="width:60px;"></label>
           {% if active_cms_server["diarization_models"]|length > 1 %}
-          <label style="font-size:12px;" title="Speaker recognition model. Different models separate voices differently - try another one if the colours are wrong">Model: <select name="diarize_model" {{ '' if active_cms_server["diarization"] else 'disabled' }}>
+          <label style="font-size:12px;" title="Speaker recognition model. Different models separate voices differently - try another one if the colours are wrong">Speaker model: <select name="diarize_model" {{ '' if active_cms_server["diarization"] else 'disabled' }}>
             {% for m in active_cms_server["diarization_models"] %}<option value="{{ m["id"] }}" {{ 'selected' if m["default"] else '' }}>{{ m["title"] }}</option>{% endfor %}
           </select></label>
           {% endif %}
