@@ -106,9 +106,11 @@
       var totalN = (typeof j.total_langs === 'number' && j.total_langs > 0) ? j.total_langs : 0;
       var msg = String(j.message || '');
 
+      var active = (state === 'running' || state === 'queued');
       var t = state || '';
       if (p) t += ' ' + p;
-      t += ' ready ' + ready.length + (totalN ? '/' + totalN : '');
+      // while the job is active: languages finished so far; afterwards: languages actually saved
+      t += (active ? ' ready ' + ready.length : ' saved ' + written.length) + (totalN ? '/' + totalN : '');
       if (msg) t += ' — ' + msg;
       setStatusText(t);
     }).catch(function(e){
