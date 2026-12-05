@@ -147,6 +147,69 @@ async def _read_translations_meta(storage_client: StorageClient, storage_rel: st
         }
 
 
+_META_LOCKS: Dict[str, asyncio.Lock] = {}
+
+
+def _meta_lock(video_id: str) -> asyncio.Lock:
+    """One lock per video: meta is a read-modify-write file touched by several handlers and the bg worker."""
+    lk = _META_LOCKS.get(video_id)
+    if lk is None:
+        lk = asyncio.Lock()
+        _META_LOCKS[video_id] = lk
+    return lk
+
+
+async def _exists(storage_client: StorageClient, rel: str) -> bool:
+    ex = storage_client.exists(rel)
+    if inspect.isawaitable(ex):
+        ex = await ex
+    return bool(ex)
+
+
+async def _remove_file(storage_client: StorageClient, rel: str) -> bool:
+    """Remove a file and check that it is really gone. Returns True when the file does not exist afterwards."""
+    try:
+        if not await _exists(storage_client, rel):
+            return True
+    except Exception as e:
+        print(f"[YTTRANS] exists check failed rel={rel}: {e}")
+    try:
+        rm = storage_client.remove(rel)
+        if inspect.isawaitable(rm):
+            await rm
+    except Exception as e:
+        print(f"[YTTRANS] remove failed rel={rel}: {e}")
+    try:
+        gone = not await _exists(storage_client, rel)
+    except Exception:
+        gone = False
+    if not gone:
+        print(f"[YTTRANS] file is still there after remove rel={rel}")
+    return gone
+
+
+async def _list_names(storage_client: StorageClient, rel_dir: str) -> List[str]:
+    """File names of a directory. The remote backend returns {"entries": [...]}, local ones return a list."""
+    if not hasattr(storage_client, "listdir"):
+        return []
+    items = storage_client.listdir(rel_dir)
+    if inspect.isawaitable(items):
+        items = await items
+    if isinstance(items, dict):
+        items = items.get("entries") or []
+    names: List[str] = []
+    for it in (items or []):
+        if isinstance(it, str):
+            n = it
+        elif isinstance(it, dict):
+            n = it.get("name") or it.get("rel_path") or it.get("key") or it.get("path") or ""
+        else:
+            n = getattr(it, "name", None) or getattr(it, "rel_path", None) or getattr(it, "key", None) or getattr(it, "path", None) or ""
+        if n:
+            names.append(str(n).split("/")[-1])
+    return names
+
+
 async def _write_translations_meta(storage_client: StorageClient, storage_rel: str, meta: Dict[str, Any]) -> None:
     rel = os.path.join(storage_rel.rstrip("/"), "captions", "translations.meta.json")
     await _touch_dir(storage_client, os.path.dirname(rel))
@@ -312,16 +375,17 @@ async def translations_generate(
 
     # Persist job id immediately
     try:
-        trans_meta = await _read_translations_meta(storage_client, storage_rel)
-        trans_meta["video_id"] = video_id
-        trans_meta["job_id"] = job_id
-        trans_meta["job_server"] = job_server
-        trans_meta["job_state"] = "running"
-        trans_meta["job_message"] = ""
-        trans_meta["job_result_fetched"] = False
-        import time
-        trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        await _write_translations_meta(storage_client, storage_rel, trans_meta)
+        async with _meta_lock(video_id):
+            trans_meta = await _read_translations_meta(storage_client, storage_rel)
+            trans_meta["video_id"] = video_id
+            trans_meta["job_id"] = job_id
+            trans_meta["job_server"] = job_server
+            trans_meta["job_state"] = "running"
+            trans_meta["job_message"] = ""
+            trans_meta["job_result_fetched"] = False
+            import time
+            trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            await _write_translations_meta(storage_client, storage_rel, trans_meta)
     except Exception as e:
         print(f"[YTTRANS] meta job_id write failed video_id={video_id}: {e}")
 
@@ -336,18 +400,22 @@ async def translations_generate(
             while _time.monotonic() < deadline:
                 pr = await get_partial_result(job_id, server=job_server)
 
-                # Persist last known status (optional, used by UI)
+                # Persist last known status (used by UI). If the meta no longer points to this job
+                # (Reset all, or a newer job was started), this worker is obsolete: stop without writing anything.
                 try:
-                    trans_meta2 = await _read_translations_meta(storage_client, storage_rel)
-                    trans_meta2["job_id"] = job_id
-                    trans_meta2["job_server"] = job_server
-                    trans_meta2["job_state"] = pr.get("state") or trans_meta2.get("job_state") or ""
-                    trans_meta2["job_message"] = pr.get("message") or trans_meta2.get("job_message") or ""
-                    import time
-                    trans_meta2["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                    await _write_translations_meta(storage_client, storage_rel, trans_meta2)
-                except Exception:
-                    pass
+                    async with _meta_lock(video_id):
+                        trans_meta2 = await _read_translations_meta(storage_client, storage_rel)
+                        if (trans_meta2.get("job_id") or "") != job_id:
+                            print(f"[YTTRANS] job superseded (stop) video_id={video_id} job_id={job_id}")
+                            return
+                        trans_meta2["job_server"] = job_server
+                        trans_meta2["job_state"] = pr.get("state") or trans_meta2.get("job_state") or ""
+                        trans_meta2["job_message"] = pr.get("message") or trans_meta2.get("job_message") or ""
+                        import time
+                        trans_meta2["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                        await _write_translations_meta(storage_client, storage_rel, trans_meta2)
+                except Exception as e:
+                    print(f"[YTTRANS] meta status write failed video_id={video_id}: {e}")
 
                 st = (pr.get("state") or "").lower()
                 if st in ("done", "failed"):
@@ -361,6 +429,9 @@ async def translations_generate(
 
             # DONE: fetch VTT exactly once (one-shot contract)
             trans_meta3 = await _read_translations_meta(storage_client, storage_rel)
+            if (trans_meta3.get("job_id") or "") != job_id:
+                print(f"[YTTRANS] job superseded before fetch (skip) video_id={video_id} job_id={job_id}")
+                return
             if bool(trans_meta3.get("job_result_fetched")):
                 print(f"[YTTRANS] result already fetched (skip) video_id={video_id} job_id={job_id}")
                 return
@@ -395,28 +466,47 @@ async def translations_generate(
                 except Exception as e:
                     print(f"[YTTRANS] write failed lang={lang_code} video_id={video_id}: {e}")
 
-            trans_meta = await _read_translations_meta(storage_client, storage_rel)
-            existing = set(trans_meta.get("langs") or [])
-            for l in wrote_langs:
-                existing.add(l)
-            trans_meta["langs"] = sorted(existing)
-            if default_lang:
-                trans_meta["default_lang"] = default_lang
-            elif not trans_meta.get("default_lang"):
-                trans_meta["default_lang"] = "auto"
-            trans_meta["video_id"] = video_id
-            trans_meta["engine"] = meta.get("engine") or trans_meta.get("engine") or ""
-            trans_meta["job_id"] = job_id
-            trans_meta["job_server"] = job_server
-            trans_meta["job_state"] = "done"
-            trans_meta["job_message"] = ""
-            trans_meta["job_result_fetched"] = True
-            import time
-            trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            await _write_translations_meta(storage_client, storage_rel, trans_meta)
+            async with _meta_lock(video_id):
+                trans_meta = await _read_translations_meta(storage_client, storage_rel)
+                if (trans_meta.get("job_id") or "") != job_id:
+                    print(f"[YTTRANS] job superseded before save (skip meta) video_id={video_id} job_id={job_id}")
+                    return
+                existing = set(trans_meta.get("langs") or [])
+                for l in wrote_langs:
+                    existing.add(l)
+                trans_meta["langs"] = sorted(existing)
+                if default_lang:
+                    trans_meta["default_lang"] = default_lang
+                elif not trans_meta.get("default_lang"):
+                    trans_meta["default_lang"] = "auto"
+                trans_meta["video_id"] = video_id
+                trans_meta["engine"] = meta.get("engine") or trans_meta.get("engine") or ""
+                trans_meta["job_id"] = job_id
+                trans_meta["job_server"] = job_server
+                if wrote_langs:
+                    trans_meta["job_state"] = "done"
+                    trans_meta["job_message"] = ""
+                else:
+                    trans_meta["job_state"] = "failed"
+                    trans_meta["job_message"] = "translation finished but nothing was saved (see engine log)"
+                trans_meta["job_result_fetched"] = True
+                import time
+                trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                await _write_translations_meta(storage_client, storage_rel, trans_meta)
             print(f"[YTTRANS] translations written video_id={video_id} langs={wrote_langs}")
         except Exception as e:
-            print(f"[YTTRANS] worker failed video_id={video_id}: {e}")
+            import traceback
+            print(f"[YTTRANS] worker failed video_id={video_id} job_id={job_id}: {e}\n{traceback.format_exc()}")
+            # do not leave the page with a green 'done' and no files
+            try:
+                async with _meta_lock(video_id):
+                    mf = await _read_translations_meta(storage_client, storage_rel)
+                    if (mf.get("job_id") or "") == job_id:
+                        mf["job_state"] = "failed"
+                        mf["job_message"] = f"result was not saved: {e}"[:300]
+                        await _write_translations_meta(storage_client, storage_rel, mf)
+            except Exception as e2:
+                print(f"[YTTRANS] cannot store failure state video_id={video_id}: {e2}")
 
     asyncio.create_task(_bg_worker())
     return RedirectResponse(url=f"/manage/video/{video_id}/translations", status_code=303)
@@ -452,32 +542,30 @@ async def translations_delete(
     storage_client: StorageClient = request.app.state.storage
     captions_dir = os.path.join(storage_rel, "captions")
 
+    removed: List[str] = []
     for l in target_langs:
         rel = os.path.join(captions_dir, f"{l}.vtt")
-        try:
-            rm = storage_client.remove(rel)
-            if inspect.isawaitable(rm):
-                await rm
-        except Exception:
-            pass
+        if await _remove_file(storage_client, rel):
+            removed.append(l)
 
-    trans_meta = await _read_translations_meta(storage_client, storage_rel)
-    exist = set(trans_meta.get("langs") or [])
-    for l in target_langs:
-        if l in exist:
-            exist.remove(l)
-    trans_meta["langs"] = sorted(exist)
-    if trans_meta.get("default_lang") in target_langs:
-        src_lang = trans_meta.get("source_lang") or ""
-        if src_lang and src_lang in trans_meta["langs"]:
-            trans_meta["default_lang"] = src_lang
-        elif trans_meta["langs"]:
-            trans_meta["default_lang"] = trans_meta["langs"][0]
-        else:
-            trans_meta["default_lang"] = "auto"
-    import time
-    trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    await _write_translations_meta(storage_client, storage_rel, trans_meta)
+    # the list on the page must reflect the files: a language whose file could not be removed stays listed
+    async with _meta_lock(video_id):
+        trans_meta = await _read_translations_meta(storage_client, storage_rel)
+        exist = set(trans_meta.get("langs") or [])
+        for l in removed:
+            exist.discard(l)
+        trans_meta["langs"] = sorted(exist)
+        if trans_meta.get("default_lang") in removed:
+            src_lang = trans_meta.get("source_lang") or ""
+            if src_lang and src_lang in trans_meta["langs"]:
+                trans_meta["default_lang"] = src_lang
+            elif trans_meta["langs"]:
+                trans_meta["default_lang"] = trans_meta["langs"][0]
+            else:
+                trans_meta["default_lang"] = "auto"
+        import time
+        trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        await _write_translations_meta(storage_client, storage_rel, trans_meta)
 
     return RedirectResponse(url=f"/manage/video/{video_id}/translations", status_code=303)
 
@@ -544,74 +632,49 @@ async def translations_reset_all(
     storage_client: StorageClient = request.app.state.storage
     captions_dir = os.path.join(storage_rel, "captions").rstrip("/")
 
-    # 1) list caption dir and delete all *.vtt except captions.vtt
-    # StorageClient API differs between backends; try common patterns.
-    removed_any = False
+    # 1) delete all *.vtt except captions.vtt: those found in the directory plus those named in the meta
+    names: List[str] = []
     try:
-        # Prefer listdir if exists
-        if hasattr(storage_client, "listdir"):
-            items = storage_client.listdir(captions_dir)
-            if inspect.isawaitable(items):
-                items = await items
+        names = await _list_names(storage_client, captions_dir)
+    except Exception as e:
+        print(f"[YTTRANS] reset_all listdir failed video_id={video_id}: {e}")
 
-            # items could be names or dicts; normalize to string names
-            names: List[str] = []
-            for it in (items or []):
-                if isinstance(it, str):
-                    names.append(it)
-                elif isinstance(it, dict):
-                    n = (it.get("name") or it.get("key") or it.get("path") or "")
-                    if n:
-                        names.append(str(n))
-                else:
-                    n = getattr(it, "name", None) or getattr(it, "key", None) or getattr(it, "path", None)
-                    if n:
-                        names.append(str(n))
-
-            for name in names:
-                # name might be "en.vtt" or "captions/en.vtt"
-                base = name.split("/")[-1]
-                if not base.endswith(".vtt"):
-                    continue
-                if base == "captions.vtt":
-                    continue
-                rel = os.path.join(captions_dir, base)
-                try:
-                    rm = storage_client.remove(rel)
-                    if inspect.isawaitable(rm):
-                        await rm
-                    removed_any = True
-                except Exception:
-                    pass
+    try:
+        old_meta = await _read_translations_meta(storage_client, storage_rel)
+        for l in (old_meta.get("langs") or []):
+            names.append(f"{l}.vtt")
     except Exception:
-        # if listing isn't supported, we still can at least delete meta
         pass
 
-    # 2) remove translations meta
-    meta_rel = os.path.join(captions_dir, "translations.meta.json")
-    try:
-        rm = storage_client.remove(meta_rel)
-        if inspect.isawaitable(rm):
-            await rm
-        removed_any = True
-    except Exception:
-        # Fallback: overwrite meta with empty reset structure (so UI stops polling job_id)
-        try:
-            trans_meta = await _read_translations_meta(storage_client, storage_rel)
-            trans_meta["video_id"] = video_id
-            trans_meta["langs"] = []
-            trans_meta["default_lang"] = "auto"
-            trans_meta["job_id"] = ""
-            trans_meta["job_server"] = ""
-            trans_meta["job_state"] = ""
-            trans_meta["job_message"] = ""
-            trans_meta["job_result_fetched"] = False
-            import time
-            trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            await _write_translations_meta(storage_client, storage_rel, trans_meta)
-            removed_any = True
-        except Exception:
-            pass
+    failed: List[str] = []
+    for base in sorted(set(names)):
+        if not base.endswith(".vtt") or base == "captions.vtt":
+            continue
+        if not await _remove_file(storage_client, os.path.join(captions_dir, base)):
+            failed.append(base)
+
+    # 2) forget the job and the list of translations (also stops a running bg worker of this video)
+    async with _meta_lock(video_id):
+        meta_rel = os.path.join(captions_dir, "translations.meta.json")
+        if not await _remove_file(storage_client, meta_rel):
+            try:
+                trans_meta = await _read_translations_meta(storage_client, storage_rel)
+                trans_meta["video_id"] = video_id
+                trans_meta["langs"] = []
+                trans_meta["default_lang"] = "auto"
+                trans_meta["job_id"] = ""
+                trans_meta["job_server"] = ""
+                trans_meta["job_state"] = ""
+                trans_meta["job_message"] = ""
+                trans_meta["job_result_fetched"] = False
+                import time
+                trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                await _write_translations_meta(storage_client, storage_rel, trans_meta)
+            except Exception as e:
+                print(f"[YTTRANS] reset_all meta reset failed video_id={video_id}: {e}")
+
+    if failed:
+        print(f"[YTTRANS] reset_all: could not remove {failed} video_id={video_id}")
 
     return RedirectResponse(url=f"/manage/video/{video_id}/translations", status_code=303)
 
@@ -697,22 +760,7 @@ async def translations_progress(request: Request, video_id: str = Query(...)) ->
     try:
         pr = await get_partial_result(job_id, server=job_server or None)
     except Exception as e:
-        # the job recorded in translations.meta.json is gone on the server (finished long ago, the service was reset) or the
-        # server does not answer: the page must not poll a permanent 502, it shows what is stored
-        print(f"[YTTRANS] progress: no data about job {job_id} video_id={video_id}: {e}")
-        return JSONResponse(
-            {
-                "ok": True,
-                "job_id": job_id,
-                "state": "unknown",
-                "percent": -1,
-                "message": "no data about the translation job (finished or removed on the server)",
-                "ready_langs": [],
-                "total_langs": 0,
-                "langs_written": saved_langs,
-                "default_lang": default_lang,
-            }
-        )
+        return JSONResponse({"ok": False, "error": f"partial_failed:{e}"}, status_code=502)
 
     return JSONResponse(
         {
