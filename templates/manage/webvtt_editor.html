@@ -18,56 +18,96 @@
       File: <code>{{ rel_vtt }}</code>
     </div>
 
-    <section>
-      <div id="editor-player-wrap" style="max-width:960px;">
-        {% if video_src_url %}
-          {{ pm.render_player(
-               player_name=(player_name if player_name else 'yurtube'),
-               video_src=video_src_url,
-               poster_url='',
-               video_id=video_id,
-               subtitles=subtitles,
-               options=player_options,
-               sprites_vtt_url=(sprites_vtt_url if sprites_vtt_url else None)
-             )
-          }}
-        {% else %}
-          <div style="padding:12px; border:1px solid #ddd; background:#fafafa; color:#666;">
-            No video source found (original.webm missing).
-          </div>
-        {% endif %}
-      </div>
-    </section>
+    <style>
+      .vtt-layout { display:flex; align-items:flex-start; gap:16px; }
+      .vtt-left { flex:0 0 auto; width:min(560px, 48%); min-width:320px; }
+      .vtt-right { flex:1 1 auto; min-width:280px; }
+      #editor-player-wrap { width:100%; }
+      #vtt-editor-wrap { position:relative; }
+      #vtt-textarea {
+        display:block; width:100%; box-sizing:border-box; resize:vertical;
+        height:calc(100vh - 190px); min-height:320px;
+        font-family:monospace; font-size:13px; line-height:18px;
+        padding:0 6px; border:1px solid #ccc; border-radius:4px;
+      }
+      @media (max-width: 900px) {
+        .vtt-layout { flex-direction:column; }
+        .vtt-left { width:100%; }
+        .vtt-right { width:100%; }
+        #vtt-textarea { height:60vh; }
+      }
+    </style>
 
-    <section style="margin-top:12px;">
-      <form id="vtt-form" action="/manage/video/{{ video_id }}/vtt/save" method="post" style="margin-top:8px;">
-        <input type="hidden" name="rel_vtt" value="{{ rel_vtt }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {# The form holds only hidden fields; the controls below are bound to it via the form attribute,
+       so buttons inside the player can never submit it. #}
+    <form id="vtt-form" action="/manage/video/{{ video_id }}/vtt/save" method="post">
+      <input type="hidden" name="rel_vtt" value="{{ rel_vtt }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    </form>
 
-        <div style="display:flex; align-items:center; gap:10px; margin-bottom:8px;">
+    <div class="vtt-layout">
+      <div class="vtt-left">
+        <div id="editor-player-wrap">
+          {% if video_src_url %}
+            {{ pm.render_player(
+                 player_name=(player_name if player_name else 'yurtube'),
+                 video_src=video_src_url,
+                 poster_url='',
+                 video_id=video_id,
+                 subtitles=subtitles,
+                 options=player_options,
+                 sprites_vtt_url=(sprites_vtt_url if sprites_vtt_url else None)
+               )
+            }}
+          {% else %}
+            <div style="padding:12px; border:1px solid #ddd; background:#fafafa; color:#666;">
+              No video source found (original.webm missing).
+            </div>
+          {% endif %}
+        </div>
+
+        <div style="display:flex; align-items:center; gap:10px; margin-top:10px;">
           <label style="font-size:12px; color:#444;">
             <input type="checkbox" id="vtt-follow-chk" checked>
             Follow player time
           </label>
-          <span style="font-size:12px; color:#777;">Click a cue time in editor to move the player.</span>
         </div>
-
-        <div id="vtt-editor-wrap" style="position:relative;">
-          <div id="vtt-highlight" style="
-               position:absolute; left:0; right:0;
-               height:0; transform:translateY(0);
-               background:rgba(255,235,59,0.25); /* yellow highlight */
-               pointer-events:none; opacity:0; transition:transform 0.08s linear, height 0.08s linear;"></div>
-          <textarea id="vtt-textarea" name="content" rows="10" style="width:100%;font-family:monospace;line-height:1.4;">{{ content }}</textarea>
-        </div>
+        <div style="font-size:12px; color:#777; margin-top:4px;">Click a cue time in editor to move the player.</div>
 
         <div style="margin-top:10px;">
-          <button type="submit" id="btn-save">Save</button>
+          <button type="submit" id="btn-save" form="vtt-form">Save</button>
           <a href="/manage/video/{{ video_id }}/vtt/download?rel_vtt={{ rel_vtt }}" style="margin-left:10px;">Download</a>
           <a href="/manage/video/{{ video_id }}/media" style="margin-left:10px;">Cancel</a>
         </div>
-      </form>
-    </section>
+      </div>
+
+      <div class="vtt-right">
+        <div id="vtt-editor-wrap">
+          <div id="vtt-highlight" style="
+               position:absolute; left:1px; right:1px; top:1px;
+               height:0; transform:translateY(0);
+               background:rgba(255,235,59,0.25);
+               pointer-events:none; opacity:0; transition:transform 0.08s linear, height 0.08s linear;"></div>
+          <textarea id="vtt-textarea" name="content" form="vtt-form" spellcheck="false">{{ content }}</textarea>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      // Player controls call container.focus() on every mouse move; the browser then scrolls the page
+      // to the player. Make focus() on the player container non-scrolling.
+      (function () {
+        var orig = HTMLElement.prototype.focus;
+        HTMLElement.prototype.focus = function (opts) {
+          try {
+            if (this.classList && this.classList.contains("yrp-container")) {
+              return orig.call(this, { preventScroll: true });
+            }
+          } catch (e) {}
+          return orig.call(this, opts);
+        };
+      })();
+    </script>
 
     <script src="/static/js/vtt_editor.js"></script>
   </main>

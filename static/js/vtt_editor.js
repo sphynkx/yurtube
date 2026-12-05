@@ -2,6 +2,8 @@
 // Rules:
 // - When Follow is ON: editor auto-scrolls and highlights active cue; clicking a cue seeks the player.
 // - When Follow is OFF: editor does NOT follow player; player time changes do NOT move editor; clicking in editor does NOT control player.
+// The player is rendered asynchronously (player.js builds <video> after fetching a template),
+// so the <video> element is looked up lazily and events are bound as soon as it appears.
 
 (function () {
   function ready(fn) {
@@ -97,6 +99,10 @@
 
     function updateHighlight(lineStart, lineEnd) {
       var first = firstVisibleLine();
+      if (lineEnd < first || lineStart > first + visibleLineCount()) {
+        hi.style.opacity = "0";
+        return;
+      }
       var topLine = Math.max(0, lineStart - first);
       var linesOnScreen = visibleLineCount();
       var bottomLine = Math.min(lineEnd - first, linesOnScreen - 1);
@@ -113,13 +119,34 @@
     var parsed = findCueRanges(ta.value);
     var lastIdx = -1;
 
-    // Time sources
-    var nativeVideo = playerWrap.querySelector("video");
+    // Time sources (the <video> appears later: player.js builds it asynchronously)
+    var nativeVideo = null;
     var bridgeLastTime = 0;
     var BRIDGE_TAG = "yrp-time";
 
+    function getVideo() {
+      if (nativeVideo && playerWrap.contains(nativeVideo)) return nativeVideo;
+      var v = playerWrap.querySelector("video");
+      if (v && v !== nativeVideo) {
+        nativeVideo = v;
+        bindVideo(v);
+      }
+      return nativeVideo;
+    }
+
+    function bindVideo(v) {
+      ["timeupdate", "seeking", "seeked", "loadeddata", "play", "pause"].forEach(function (ev) {
+        v.addEventListener(ev, function () {
+          // a jump of the player (seek) must move the text even when the user scrolled recently
+          if (ev === "seeking" || ev === "seeked") userHoldUntil = 0;
+          syncEditorToPlayer(false);
+        });
+      });
+    }
+
     function getCurrentTime() {
-      if (nativeVideo && !isNaN(nativeVideo.currentTime)) return nativeVideo.currentTime || 0;
+      var v = getVideo();
+      if (v && !isNaN(v.currentTime)) return v.currentTime || 0;
       try {
         if (window.player && typeof window.player.currentTime === "function") {
           var ct = window.player.currentTime();
@@ -129,23 +156,34 @@
       return bridgeLastTime || 0;
     }
 
+    // After the user scrolls the text by hand, do not pull it back for a few seconds
+    var userHoldUntil = 0;
+    var lastTime = -1;
+    var lastScrolledIdx = -1;
+    function holdUser() { userHoldUntil = Date.now() + 4000; }
+
     function syncEditorToPlayer(forceScroll) {
       // If follow is OFF and we didn't explicitly request to force scroll (user action), do nothing at all.
       if (!followMode && !forceScroll) return;
 
       var t = getCurrentTime();
+      var jumped = Math.abs(t - lastTime) > 1.0;
+      lastTime = t;
+
       var idx = nearestCueIndex(parsed.ranges, t);
       if (idx === -1) return;
 
       var r = parsed.ranges[idx];
 
-      // Only scroll when followMode is ON or explicitly forced (user clicked)
-      if (forceScroll || followMode) {
+      var held = Date.now() < userHoldUntil && !jumped && !forceScroll;
+      var changed = (idx !== lastScrolledIdx) || jumped || forceScroll;
+      if (changed && !held) {
         var first = firstVisibleLine();
         var last = first + visibleLineCount() - 1;
-        if (r.lineStartIdx < first || r.lineStartIdx > last) {
+        if (r.lineStartIdx < first || r.lineEndIdx > last || jumped || forceScroll) {
           scrollToLine(r.lineStartIdx);
         }
+        lastScrolledIdx = idx;
       }
       updateHighlight(r.lineStartIdx, r.lineEndIdx);
       lastIdx = idx;
@@ -160,23 +198,12 @@
       syncEditorToPlayer(true);
     });
 
-    // Native events — never force scroll; they will be ignored when followMode=false
-    if (nativeVideo) {
-      nativeVideo.addEventListener("timeupdate", function () { syncEditorToPlayer(false); });
-      nativeVideo.addEventListener("seeked", function () { syncEditorToPlayer(false); });
-      nativeVideo.addEventListener("loadeddata", function () { syncEditorToPlayer(false); });
-      nativeVideo.addEventListener("play", function () { syncEditorToPlayer(false); });
-      nativeVideo.addEventListener("pause", function () { syncEditorToPlayer(false); });
-    }
-
-    // Custom player events
+    // Custom player events (if a global player object exists)
     try {
       if (window.player && typeof window.player.on === "function") {
-        window.player.on("timeupdate", function () { syncEditorToPlayer(false); });
-        window.player.on("seeked", function () { syncEditorToPlayer(false); });
-        window.player.on("loadeddata", function () { syncEditorToPlayer(false); });
-        window.player.on("play", function () { syncEditorToPlayer(false); });
-        window.player.on("pause", function () { syncEditorToPlayer(false); });
+        ["timeupdate", "seeked", "loadeddata", "play", "pause"].forEach(function (ev) {
+          window.player.on(ev, function () { syncEditorToPlayer(false); });
+        });
       }
     } catch (e) {}
 
@@ -199,7 +226,16 @@
     });
 
     // Polling fallback — respect followMode; ignored when followMode=false
-    var pollTimer = setInterval(function () { syncEditorToPlayer(false); }, 200);
+    var pollTimer = setInterval(function () { getVideo(); syncEditorToPlayer(false); }, 200);
+
+    // Manual scrolling: do not fight the user
+    ta.addEventListener("wheel", holdUser, { passive: true });
+    ta.addEventListener("touchmove", holdUser, { passive: true });
+    ta.addEventListener("keydown", holdUser);
+    ta.addEventListener("mousedown", function (ev) {
+      // click on the scrollbar area
+      if (ev.offsetX > ta.clientWidth) holdUser();
+    });
 
     // User scroll: keep highlight consistent
     ta.addEventListener("scroll", function () {
@@ -221,6 +257,8 @@
     ta.addEventListener("input", function () {
       parsed = findCueRanges(ta.value);
       lastIdx = -1;
+      lastScrolledIdx = -1;
+      holdUser();
       // Do not force scroll on typing; if followMode=true, highlight will update in next tick
       syncEditorToPlayer(false);
     });
@@ -243,8 +281,9 @@
         var start = parseTimeToSeconds(startStr);
 
         if (followMode) {
-          if (nativeVideo) {
-            try { nativeVideo.currentTime = start; nativeVideo.pause(); } catch (e) {}
+          var vv = getVideo();
+          if (vv) {
+            try { vv.currentTime = start; vv.pause(); } catch (e) {}
           }
           try {
             if (window.player && typeof window.player.currentTime === "function") {
@@ -257,11 +296,15 @@
         var caretPos = caretPosForLine(text, lineIdx);
         try { ta.setSelectionRange(caretPos, caretPos); } catch (e) {}
         if (followMode) {
-          scrollToLine(lineIdx);
+          lastTime = start;
+          userHoldUntil = 0;
           syncEditorToPlayer(true);
         } else {
           // Just highlight clicked cue without moving player
-          var r = parsed.ranges[lineIdx] || parsed.ranges[nearestCueIndex(parsed.ranges, start)];
+          var r = null;
+          for (var q = 0; q < parsed.ranges.length; q++) {
+            if (parsed.ranges[q].lineStartIdx === lineIdx) { r = parsed.ranges[q]; break; }
+          }
           if (r) updateHighlight(r.lineStartIdx, r.lineEndIdx);
         }
       }
@@ -275,13 +318,6 @@
     // Cleanup
     window.addEventListener("beforeunload", function () {
       try { clearInterval(pollTimer); } catch (e) {}
-      if (nativeVideo) {
-        nativeVideo.removeEventListener("timeupdate", syncEditorToPlayer);
-        nativeVideo.removeEventListener("seeked", syncEditorToPlayer);
-        nativeVideo.removeEventListener("loadeddata", syncEditorToPlayer);
-        nativeVideo.removeEventListener("play", syncEditorToPlayer);
-        nativeVideo.removeEventListener("pause", syncEditorToPlayer);
-      }
     });
   });
 })();
