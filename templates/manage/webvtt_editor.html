@@ -20,9 +20,11 @@
 
     <style>
       .vtt-layout { display:flex; align-items:flex-start; gap:16px; }
-      .vtt-left { flex:0 0 auto; width:min(560px, 48%); min-width:320px; }
-      .vtt-right { flex:1 1 auto; min-width:280px; }
-      #editor-player-wrap { width:100%; }
+      .vtt-left { flex:0 0 auto; width:min(640px, 55%); min-width:0; }
+      .vtt-right { flex:1 1 0; min-width:0; }
+      .vtt-left .yrp-container { min-width:0 !important; max-width:100% !important; }
+      .vtt-left .player-host { max-width:100%; }
+      #editor-player-wrap { width:100%; overflow:hidden; }
       #vtt-editor-wrap { position:relative; }
       #vtt-textarea {
         display:block; width:100%; box-sizing:border-box; resize:vertical;
@@ -30,7 +32,7 @@
         font-family:monospace; font-size:13px; line-height:18px;
         padding:0 6px; border:1px solid #ccc; border-radius:4px;
       }
-      @media (max-width: 900px) {
+      @media (max-width: 1000px) {
         .vtt-layout { flex-direction:column; }
         .vtt-left { width:100%; }
         .vtt-right { width:100%; }
