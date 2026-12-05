@@ -2,6 +2,7 @@ import re
 import json
 import time
 import asyncio
+import logging
 from typing import Optional, Any, Dict
 
 from fastapi import APIRouter, Request, Form, HTTPException, Query
@@ -13,7 +14,7 @@ from config.ytcms.ytcms_cfg import YTCMS_DIARIZE_DEFAULT
 from db import get_conn, release_conn
 from db.videos_db import get_owned_video
 from db.ytsprites.ytsprites_db import fetch_video_storage_path
-from db.ytcms.captions_db import set_video_captions, reset_video_captions, get_video_captions_status
+from db.ytcms.captions_db import set_video_captions, reset_video_captions, get_video_captions_status, set_label_job
 from utils.security_ut import get_current_user
 from services.ytcms.speaker_propagate_srv import propagate_to_translations
 from services.ytcms.ytcms_job_srv import find_active_job, remember_job
@@ -28,6 +29,7 @@ from services.ytcms.ytcms_client_srv import (
 from services.ytcms.ytcms_proto import ytcms_pb2
 
 router = APIRouter(tags=["captions"])
+log = logging.getLogger("ytcms.captions")
 
 AUTO_MIN_DURATION = getattr(settings, "AUTO_CAPTIONS_MIN_DURATION", 3)
 
@@ -98,6 +100,16 @@ def _want_diarize(diarize: Optional[str], diarize_form: Optional[str]) -> bool:
     return bool(YTCMS_DIARIZE_DEFAULT)
 
 
+def _form_opts(lang: str, diarize: Optional[str], diarize_form: Optional[str], num_speakers: Optional[str], diarize_model: Optional[str]) -> Dict[str, Any]:
+    """What was chosen in the form (kept in the DB and put back into the form next time)."""
+    return {
+        "lang": (lang or "auto").strip() or "auto",
+        "diarize": _want_diarize(diarize, diarize_form),
+        "num_speakers": _parse_num_speakers(num_speakers),
+        "diarize_model": _parse_diarize_model(diarize_model),
+    }
+
+
 def _clear_job_state(video_id: str) -> None:
     try:
         del _JOB_STATE[video_id]
@@ -154,7 +166,8 @@ async def captions_process(
             num_speakers=_parse_num_speakers(num_speakers),
             diarize_model=_parse_diarize_model(diarize_model),
         )
-        await remember_job(video_id, job_id, job_server, lang)
+        await remember_job(video_id, job_id, job_server, lang,
+                           opts=_form_opts(lang, diarize, diarize_form, num_speakers, diarize_model))
         _set_job_state(video_id, status="wait", percent=-1, job_id=job_id, job_server=job_server)
     except Exception as e:
         print(f"[YTCMS] submit failed video_id={video_id}: {e}")
@@ -362,7 +375,8 @@ async def captions_retry(
             num_speakers=_parse_num_speakers(num_speakers),
             diarize_model=_parse_diarize_model(diarize_model),
         )
-        await remember_job(video_id, job_id, job_server, lang)
+        await remember_job(video_id, job_id, job_server, lang,
+                           opts=_form_opts(lang, diarize, diarize_form, num_speakers, diarize_model))
         _set_job_state(video_id, status="wait", percent=-1, job_id=job_id, job_server=job_server)
     except Exception as e:
         print(f"[YTCMS] retry submit failed video_id={video_id}: {e}")
@@ -405,6 +419,90 @@ async def captions_delete(
 # ---------------------------------------------------------------------------
 
 _LABEL_JOBS: Dict[str, Dict[str, Any]] = {}
+_BG_TASKS: set = set()
+
+
+async def _label_step(video_id: str, st: Dict[str, Any], storage_client: Any) -> Dict[str, Any]:
+    """
+    One look at the colouring job -> the status for the page. When the job is done it is finished once:
+    the diarization info goes to the record and the colours are copied into the translations.
+    Called by the background watcher and by the status requests of the page (whichever comes first).
+    """
+    if st.get("result"):
+        return st["result"]
+    if st.get("error"):
+        return {"ok": True, "active": True, "state": "failed", "percent": -1, "message": st["error"]}
+
+    try:
+        js = await asyncio.to_thread(ytcms_get_status, job_id=st["job_id"], server_addr=st["job_server"])
+        name = js.State.Name(js.state).lower()
+        pct = int(js.percent) if isinstance(getattr(js, "percent", None), (int, float)) else -1
+    except Exception as e:
+        return {"ok": True, "active": True, "state": "unknown", "percent": -1, "message": str(e)[:200]}
+
+    if name in ("failed", "canceled"):
+        st["result"] = {"ok": True, "active": True, "state": "failed", "percent": -1,
+                        "message": getattr(js, "message", "") or "job failed"}
+        return st["result"]
+
+    if name != "done":
+        return {"ok": True, "active": True, "state": "running" if name == "running" else "queued", "percent": pct}
+
+    if st.get("finishing"):          # the other caller is doing it right now
+        return {"ok": True, "active": True, "state": "running", "percent": 99}
+    st["finishing"] = True
+    try:
+        res = await asyncio.to_thread(ytcms_get_result, job_id=st["job_id"], server_addr=st["job_server"])
+        info: Dict[str, Any] = {}
+        try:
+            info = json_format.MessageToDict(res.meta) if res.HasField("meta") else {}
+        except Exception:
+            info = {}
+        diarized = bool(info.get("diarized"))
+        speakers = int(float(info.get("speakers") or 0))
+
+        c = await get_conn()
+        try:
+            row = await get_video_captions_status(c, video_id)
+            meta_patch = {"diarized": diarized, "speakers": speakers, "diarize_error": str(info.get("diarize_error") or ""),
+                          "label_stored_job": st["job_id"]}
+            # keep the captions record (path, language) as is; only the diarization info is added to the meta
+            await set_video_captions(c, video_id, row.get("captions_vtt"), row.get("captions_lang"), meta_patch)
+        finally:
+            await release_conn(c)
+
+        copied = 0
+        # the text of the cues did not change, so the colours can be copied into existing translations
+        if diarized and st.get("storage_rel"):
+            pres = await propagate_to_translations(storage_client, st["storage_rel"])
+            copied = sum(1 for x in (pres.get("langs") or {}).values() if x.get("applied"))
+            print(f"[YTCMS] speaker colours copied to translations video_id={video_id}: {pres}")
+
+        st["result"] = {"ok": True, "active": True, "state": "done", "percent": 100, "diarized": diarized,
+                        "speakers": speakers, "copied": copied,
+                        "message": "" if diarized else "fewer than two speakers found - captions left without colours"}
+        return st["result"]
+    except Exception as e:
+        log.exception("finishing the colouring job failed: video=%s", video_id)
+        return {"ok": True, "active": True, "state": "unknown", "percent": -1, "message": str(e)[:200]}
+    finally:
+        st["finishing"] = False
+
+
+async def _label_watch(video_id: str, st: Dict[str, Any], storage_client: Any) -> None:
+    """Follows the job until it ends, so the result is stored and copied into the translations even if the page is closed."""
+    deadline = time.time() + _JOB_TTL_SEC
+    while time.time() < deadline:
+        await asyncio.sleep(5)
+        if _LABEL_JOBS.get(video_id) is not st:      # a newer job replaced this one
+            return
+        try:
+            d = await _label_step(video_id, st, storage_client)
+        except Exception:
+            log.exception("colouring job watch failed: video=%s", video_id)
+            continue
+        if d.get("state") in ("done", "failed"):
+            return
 
 
 @router.post("/internal/ytcms/captions/diarize")
@@ -435,19 +533,35 @@ async def captions_diarize(
     if not vtt_rel.startswith(storage_rel + "/"):
         vtt_rel = f"{storage_rel}/{vtt_rel}"  # record holds a path relative to the video directory
 
+    prev = _LABEL_JOBS.get(video_id)
+    if prev and not prev.get("result") and not prev.get("error") and time.time() - float(prev.get("ts", 0)) < _JOB_TTL_SEC:
+        return RedirectResponse(url=f"/manage/video/{video_id}/media", status_code=303)     # one is already going
+
+    opts = {"num_speakers": _parse_num_speakers(num_speakers), "diarize_model": _parse_diarize_model(diarize_model)}
     try:
         job_id, job_server = await asyncio.to_thread(
             submit_label_job,
             video_id=video_id,
             storage_rel=storage_rel,
             vtt_rel=vtt_rel,
-            num_speakers=_parse_num_speakers(num_speakers),
-            diarize_model=_parse_diarize_model(diarize_model),
+            num_speakers=opts["num_speakers"],
+            diarize_model=opts["diarize_model"],
         )
-        _LABEL_JOBS[video_id] = {"job_id": job_id, "job_server": job_server, "ts": time.time(), "stored": False, "error": ""}
+        st = {"job_id": job_id, "job_server": job_server, "ts": time.time(), "error": "", "storage_rel": storage_rel}
+        _LABEL_JOBS[video_id] = st
+        c = await get_conn()
+        try:
+            await set_label_job(c, video_id=video_id, job_id=job_id, job_server=job_server, opts=opts)
+        except Exception:
+            log.exception("cannot remember the colouring job: video=%s", video_id)
+        finally:
+            await release_conn(c)
+        t = asyncio.create_task(_label_watch(video_id, st, request.app.state.storage))
+        _BG_TASKS.add(t)
+        t.add_done_callback(_BG_TASKS.discard)
     except Exception as e:
         print(f"[YTCMS] label submit failed video_id={video_id}: {e}")
-        _LABEL_JOBS[video_id] = {"job_id": None, "job_server": None, "ts": time.time(), "stored": True, "error": str(e)[:300]}
+        _LABEL_JOBS[video_id] = {"job_id": None, "job_server": None, "ts": time.time(), "error": str(e)[:300]}
 
     return RedirectResponse(url=f"/manage/video/{video_id}/media", status_code=303)
 
@@ -459,55 +573,34 @@ async def captions_diarize_status(request: Request, video_id: str = Query(...)):
         return JSONResponse({"ok": False, "error": "login_required"}, status_code=401)
 
     st = _LABEL_JOBS.get(video_id)
-    if not st or time.time() - float(st.get("ts", 0)) > _JOB_TTL_SEC:
-        return {"ok": True, "active": False}
-
-    if st.get("error"):
-        return {"ok": True, "active": True, "state": "failed", "percent": -1, "message": st["error"]}
-
-    try:
-        js = await asyncio.to_thread(ytcms_get_status, job_id=st["job_id"], server_addr=st["job_server"])
-        name = js.State.Name(js.state).lower()
-        pct = int(js.percent) if isinstance(getattr(js, "percent", None), (int, float)) else -1
-    except Exception as e:
-        return {"ok": True, "active": True, "state": "unknown", "percent": -1, "message": str(e)[:200]}
-
-    if name in ("failed", "canceled"):
-        return {"ok": True, "active": True, "state": "failed", "percent": -1, "message": getattr(js, "message", "") or "job failed"}
-
-    if name != "done":
-        return {"ok": True, "active": True, "state": "running" if name == "running" else "queued", "percent": pct}
-
-    res = await asyncio.to_thread(ytcms_get_result, job_id=st["job_id"], server_addr=st["job_server"])
-    info: Dict[str, Any] = {}
-    try:
-        info = json_format.MessageToDict(res.meta) if res.HasField("meta") else {}
-    except Exception:
-        info = {}
-    diarized = bool(info.get("diarized"))
-    speakers = int(float(info.get("speakers") or 0))
-
-    if not st.get("stored"):
-        st["stored"] = True
-        c = await get_conn()
+    if not st:
+        # after a restart (or on another worker) the job is found in the DB
+        conn = await get_conn()
         try:
-            row = await get_video_captions_status(c, video_id)
-            meta_patch = {"diarized": diarized, "speakers": speakers, "diarize_error": str(info.get("diarize_error") or "")}
-            # keep the captions record (path, language) as is; only the diarization info is added to the meta
-            await set_video_captions(c, video_id, row.get("captions_vtt"), row.get("captions_lang"), meta_patch)
-            storage_rel_p = ""
-            try:
-                owned_p = await get_owned_video(c, video_id, user["user_uid"])
-                storage_rel_p = ((owned_p or {}).get("storage_path") or "").strip().rstrip("/")
-            except Exception:
-                storage_rel_p = ""
+            owned = await get_owned_video(conn, video_id, user["user_uid"])
+            row = await get_video_captions_status(conn, video_id) if owned else None
         finally:
-            await release_conn(c)
+            await release_conn(conn)
+        meta = (row or {}).get("captions_meta") or {}
+        job_id, job_server = str(meta.get("label_job_id") or ""), str(meta.get("label_job_server") or "")
+        try:
+            ts = float(meta.get("label_ts") or 0)
+        except Exception:
+            ts = 0.0
+        if not job_id or not job_server or time.time() - ts > _JOB_TTL_SEC:
+            return {"ok": True, "active": False}
+        if meta.get("label_stored_job") == job_id:      # finished and stored before the restart
+            diarized = bool(meta.get("diarized"))
+            return {"ok": True, "active": True, "state": "done", "percent": 100, "diarized": diarized,
+                    "speakers": int(float(meta.get("speakers") or 0)), "copied": -1,
+                    "message": "" if diarized else "fewer than two speakers found - captions left without colours"}
+        st = {"job_id": job_id, "job_server": job_server, "ts": ts, "error": "",
+              "storage_rel": str((owned or {}).get("storage_path") or "").strip().rstrip("/")}
+        _LABEL_JOBS[video_id] = st
+        t = asyncio.create_task(_label_watch(video_id, st, request.app.state.storage))
+        _BG_TASKS.add(t)
+        t.add_done_callback(_BG_TASKS.discard)
 
-        # the text of the cues did not change, so the colours can be copied into existing translations
-        if diarized and storage_rel_p:
-            pres = await propagate_to_translations(request.app.state.storage, storage_rel_p)
-            print(f"[YTCMS] speaker colours copied to translations video_id={video_id}: {pres}")
-
-    return {"ok": True, "active": True, "state": "done", "percent": 100, "diarized": diarized, "speakers": speakers,
-            "message": "" if diarized else "fewer than two speakers found - captions left without colours"}
+    if time.time() - float(st.get("ts", 0)) > _JOB_TTL_SEC:
+        return {"ok": True, "active": False}
+    return await _label_step(video_id, st, request.app.state.storage)

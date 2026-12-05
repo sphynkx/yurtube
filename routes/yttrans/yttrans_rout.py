@@ -697,7 +697,22 @@ async def translations_progress(request: Request, video_id: str = Query(...)) ->
     try:
         pr = await get_partial_result(job_id, server=job_server or None)
     except Exception as e:
-        return JSONResponse({"ok": False, "error": f"partial_failed:{e}"}, status_code=502)
+        # the job recorded in translations.meta.json is gone on the server (finished long ago, the service was reset) or the
+        # server does not answer: the page must not poll a permanent 502, it shows what is stored
+        print(f"[YTTRANS] progress: no data about job {job_id} video_id={video_id}: {e}")
+        return JSONResponse(
+            {
+                "ok": True,
+                "job_id": job_id,
+                "state": "unknown",
+                "percent": -1,
+                "message": "no data about the translation job (finished or removed on the server)",
+                "ready_langs": [],
+                "total_langs": 0,
+                "langs_written": saved_langs,
+                "default_lang": default_lang,
+            }
+        )
 
     return JSONResponse(
         {

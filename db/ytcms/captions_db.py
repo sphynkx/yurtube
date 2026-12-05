@@ -42,6 +42,7 @@ async def set_captions_job(
     job_server: str,
     lang: str,
     task: str,
+    opts: Optional[Dict[str, Any]] = None,
 ) -> None:
     sql = """
     UPDATE videos
@@ -54,6 +55,8 @@ async def set_captions_job(
                             'ytcms_job_server', $2::text,
                             'ytcms_lang', $3::text,
                             'ytcms_task', $4::text,
+                            -- what was chosen in the form: shown again in the form next time
+                            'ytcms_opts', COALESCE($6::jsonb, captions_meta->'ytcms_opts', '{}'::jsonb),
                             'ytcms_state', 'QUEUED',
                             'ytcms_percent', 0,
                             'ytcms_error', '',
@@ -61,7 +64,24 @@ async def set_captions_job(
                           )
      WHERE video_id = $5::text
     """
-    await conn.execute(sql, str(job_id), str(job_server), str(lang), str(task), str(video_id))
+    await conn.execute(sql, str(job_id), str(job_server), str(lang), str(task), str(video_id),
+                       _jsonb_param(opts) if opts is not None else None)
+
+
+async def set_label_job(conn, *, video_id: str, job_id: str, job_server: str, opts: Optional[Dict[str, Any]] = None) -> None:
+    """The job that adds speaker colours to the existing captions: kept in the DB so that the page finds it after a restart."""
+    sql = """
+    UPDATE videos
+       SET captions_meta = COALESCE(captions_meta, '{}'::jsonb) - 'label_stored_job' ||
+                          jsonb_build_object(
+                            'label_job_id', $1::text,
+                            'label_job_server', $2::text,
+                            'label_opts', COALESCE($3::jsonb, '{}'::jsonb),
+                            'label_ts', EXTRACT(EPOCH FROM NOW())
+                          )
+     WHERE video_id = $4::text
+    """
+    await conn.execute(sql, str(job_id), str(job_server), _jsonb_param(opts) if opts is not None else None, str(video_id))
 
 
 async def get_captions_job(conn, *, video_id: str) -> Dict[str, str]:
@@ -258,4 +278,5 @@ async def get_video_captions_status(conn, video_id: str) -> Dict[str, Any]:
         "error": meta.get("ytcms_error") or "",
         "job_id": meta.get("ytcms_job_id") or "",
         "job_server": meta.get("ytcms_job_server") or "",
+        "captions_meta": meta,
     }

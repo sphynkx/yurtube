@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from db import get_conn, release_conn
 from db.ytcms.captions_db import get_captions_job, set_captions_job
@@ -33,11 +33,12 @@ async def find_active_job(conn: Any, video_id: str) -> Optional[Tuple[str, str]]
     return None
 
 
-async def remember_job(video_id: str, job_id: str, job_server: str, lang: str, task: str = "transcribe") -> None:
+async def remember_job(video_id: str, job_id: str, job_server: str, lang: str, task: str = "transcribe",
+                       opts: Optional[Dict[str, Any]] = None) -> None:
     """Writes the job into the DB (best effort: the job works without it, only the page would not find it after a restart)."""
     conn = await get_conn()
     try:
-        await set_captions_job(conn, video_id=video_id, job_id=job_id, job_server=job_server, lang=lang, task=task)
+        await set_captions_job(conn, video_id=video_id, job_id=job_id, job_server=job_server, lang=lang, task=task, opts=opts)
     except Exception:
         log.exception("cannot remember the subtitles job: video=%s", video_id)
     finally:

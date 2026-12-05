@@ -134,6 +134,9 @@ async def video_media_page(request: Request, video_id: str) -> Any:
             captions_primary_rel = captions_status["captions_vtt"]
             captions_vtt_url = build_storage_url(captions_primary_rel)
             captions_lang = captions_status.get("captions_lang")
+        cm = (captions_status or {}).get("captions_meta") or {}
+        last_opts = dict(cm.get("ytcms_opts") or {})      # what was chosen in the generation form last time
+        label_opts = dict(cm.get("label_opts") or {})     # ... and in the speaker colours form
 
         assets = {
             "thumb_asset_path": thumb_rel,
@@ -167,6 +170,8 @@ async def video_media_page(request: Request, video_id: str) -> Any:
             "active_sprites_server": active_sprites_server,
             "active_cms_server": active_cms_server,
             "diarize_default": YTCMS_DIARIZE_DEFAULT,
+            "last_opts": last_opts,
+            "label_opts": label_opts,
         },
     )
     if not _get_csrf_cookie(request):
