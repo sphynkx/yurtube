@@ -23,6 +23,18 @@
     if (!ta || !wrap || !hi || !playerWrap || !followChk) return;
 
     var followMode = !!followChk.checked;
+    var playChk = qs("vtt-play-chk");
+
+    // "Play after jump" is remembered between visits
+    try {
+      var saved = localStorage.getItem("vtt_play_after_jump");
+      if (playChk && saved !== null) playChk.checked = (saved === "1");
+    } catch (e) {}
+    if (playChk) {
+      playChk.addEventListener("change", function () {
+        try { localStorage.setItem("vtt_play_after_jump", playChk.checked ? "1" : "0"); } catch (e) {}
+      });
+    }
 
     // line height detection
     var lh = parseFloat(getComputedStyle(ta).lineHeight || "0");
@@ -65,7 +77,12 @@
       return { lines: lines, ranges: ranges };
     }
 
+    // After a seek the player often stops a few ms BEFORE the requested time; with neighbouring cues
+    // (end of one == start of the next) that selects the previous cue. Look slightly ahead.
+    var SEEK_EPS = 0.12;
+
     function nearestCueIndex(ranges, t) {
+      t = t + SEEK_EPS;
       var best = -1, bestDist = 1e9;
       for (var k = 0; k < ranges.length; k++) {
         var r = ranges[k];
@@ -160,6 +177,8 @@
     var userHoldUntil = 0;
     var lastTime = -1;
     var lastScrolledIdx = -1;
+    // The cue the user has just clicked stays selected while the player settles after the seek
+    var pin = null; // {idx, start, until}
     function holdUser() { userHoldUntil = Date.now() + 4000; }
 
     function syncEditorToPlayer(forceScroll) {
@@ -171,6 +190,14 @@
       lastTime = t;
 
       var idx = nearestCueIndex(parsed.ranges, t);
+      if (pin) {
+        if (Date.now() < pin.until && Math.abs(t - pin.start) < 2.5 && parsed.ranges[pin.idx]) {
+          idx = pin.idx;
+          jumped = false;
+        } else {
+          pin = null;
+        }
+      }
       if (idx === -1) return;
 
       var r = parsed.ranges[idx];
@@ -280,10 +307,25 @@
         var startStr = seg[0].trim().split(" ")[0];
         var start = parseTimeToSeconds(startStr);
 
+        var clickedIdx = -1;
+        for (var q0 = 0; q0 < parsed.ranges.length; q0++) {
+          if (parsed.ranges[q0].lineStartIdx === lineIdx) { clickedIdx = q0; break; }
+        }
+
         if (followMode) {
+          if (clickedIdx >= 0) pin = { idx: clickedIdx, start: start, until: Date.now() + 1500 };
+          var wantPlay = playChk ? !!playChk.checked : false;
           var vv = getVideo();
           if (vv) {
-            try { vv.currentTime = start; vv.pause(); } catch (e) {}
+            try {
+              vv.currentTime = start + 0.01;
+              if (wantPlay) {
+                var pr = vv.play();
+                if (pr && typeof pr.catch === "function") pr.catch(function () {});
+              } else {
+                vv.pause();
+              }
+            } catch (e) {}
           }
           try {
             if (window.player && typeof window.player.currentTime === "function") {
@@ -296,9 +338,10 @@
         var caretPos = caretPosForLine(text, lineIdx);
         try { ta.setSelectionRange(caretPos, caretPos); } catch (e) {}
         if (followMode) {
+          // the clicked cue is already on screen: do not scroll the text under the user's hands
           lastTime = start;
-          userHoldUntil = 0;
-          syncEditorToPlayer(true);
+          if (clickedIdx >= 0) lastScrolledIdx = clickedIdx;
+          syncEditorToPlayer(false);
         } else {
           // Just highlight clicked cue without moving player
           var r = null;
