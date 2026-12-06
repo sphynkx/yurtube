@@ -31,8 +31,6 @@
         height:calc(100vh - 190px); min-height:320px;
         font-family:monospace; font-size:13px; line-height:18px;
         padding:0 6px; border:1px solid #ccc; border-radius:4px;
-        /* one text line = one row: the highlight and the scrolling are computed in lines, wrapping would break them */
-        white-space:pre; overflow-x:auto;
       }
       @media (max-width: 1000px) {
         .vtt-layout { flex-direction:column; }
@@ -96,7 +94,7 @@
                height:0; transform:translateY(0);
                background:rgba(255,235,59,0.25);
                pointer-events:none; opacity:0; transition:transform 0.08s linear, height 0.08s linear;"></div>
-          <textarea id="vtt-textarea" name="content" form="vtt-form" spellcheck="false" wrap="off">{{ content }}</textarea>
+          <textarea id="vtt-textarea" name="content" form="vtt-form" spellcheck="false">{{ content }}</textarea>
         </div>
       </div>
     </div>

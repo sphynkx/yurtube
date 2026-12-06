@@ -95,8 +95,60 @@
       return best;
     }
 
-    function firstVisibleLine() { return Math.floor((ta.scrollTop || 0) / lh); }
-    function visibleLineCount() { return Math.max(1, Math.floor(ta.clientHeight / lh)); }
+    // Wrapped lines: one VTT line can take several rows in the textarea, so positions cannot be computed as
+    // "line number * line height". The real top/height of every line is measured with a hidden mirror element
+    // that wraps the text exactly like the textarea does.
+    var mirror = document.createElement("div");
+    mirror.setAttribute("aria-hidden", "true");
+    document.body.appendChild(mirror);
+    var lineTops = [], lineHs = [];
+    var metricsW = -1, metricsDirty = true;
+
+    function measureLines() {
+      var cs = getComputedStyle(ta);
+      mirror.style.cssText =
+        "position:absolute;left:-99999px;top:0;visibility:hidden;box-sizing:border-box;" +
+        "white-space:pre-wrap;overflow-wrap:break-word;word-wrap:break-word;border:0;margin:0;" +
+        "width:" + ta.clientWidth + "px;" +
+        "padding:" + cs.paddingTop + " " + cs.paddingRight + " 0 " + cs.paddingLeft + ";" +
+        "font-family:" + cs.fontFamily + ";font-size:" + cs.fontSize + ";font-weight:" + cs.fontWeight + ";" +
+        "letter-spacing:" + cs.letterSpacing + ";line-height:" + cs.lineHeight + ";tab-size:" + cs.tabSize + ";";
+      var lines = ta.value.split(/\r?\n/);
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < lines.length; i++) {
+        var d = document.createElement("div");
+        d.textContent = lines[i] === "" ? "\u200b" : lines[i];
+        frag.appendChild(d);
+      }
+      mirror.textContent = "";
+      mirror.appendChild(frag);
+      lineTops = new Array(lines.length);
+      lineHs = new Array(lines.length);
+      var kids = mirror.children;
+      for (var k = 0; k < kids.length; k++) {
+        lineTops[k] = kids[k].offsetTop;
+        lineHs[k] = kids[k].offsetHeight || lh;
+      }
+      metricsW = ta.clientWidth;
+      metricsDirty = false;
+    }
+
+    function ensureMetrics() {
+      // the width changes with window size and when the vertical scrollbar appears
+      if (metricsDirty || metricsW !== ta.clientWidth) measureLines();
+    }
+
+    function lineTop(i) { return lineTops[Math.min(Math.max(0, i), lineTops.length - 1)] || 0; }
+    function lineBottom(i) {
+      var j = Math.min(Math.max(0, i), lineTops.length - 1);
+      return (lineTops[j] || 0) + (lineHs[j] || lh);
+    }
+
+    function isCueVisible(r) {
+      ensureMetrics();
+      var vt = ta.scrollTop || 0;
+      return lineTop(r.lineStartIdx) >= vt && lineBottom(r.lineEndIdx) <= vt + ta.clientHeight;
+    }
 
     function caretPosForLine(text, lineIdx) {
       var pos = 0, count = 0;
@@ -110,26 +162,24 @@
     }
 
     function scrollToLine(lineIdx) {
-      var desiredTop = Math.max(0, Math.round(lineIdx * lh - lh));
-      ta.scrollTop = desiredTop;
+      ensureMetrics();
+      ta.scrollTop = Math.max(0, Math.round(lineTop(lineIdx) - lh));
     }
 
     function updateHighlight(lineStart, lineEnd) {
-      var first = firstVisibleLine();
-      if (lineEnd < first || lineStart > first + visibleLineCount()) {
+      ensureMetrics();
+      var vt = ta.scrollTop || 0;
+      var top = lineTop(lineStart) - vt;
+      var bottom = lineBottom(lineEnd) - vt;
+      var viewH = ta.clientHeight;
+      if (bottom <= 0 || top >= viewH) {
         hi.style.opacity = "0";
         return;
       }
-      var topLine = Math.max(0, lineStart - first);
-      var linesOnScreen = visibleLineCount();
-      var bottomLine = Math.min(lineEnd - first, linesOnScreen - 1);
-
-      var topPx = topLine * lh;
-      var heightLines = Math.max(1, (bottomLine - topLine + 1));
-      var hPx = heightLines * lh;
-
-      hi.style.transform = "translateY(" + Math.round(topPx) + "px)";
-      hi.style.height = Math.round(hPx) + "px";
+      top = Math.max(0, top);
+      bottom = Math.min(viewH, bottom);
+      hi.style.transform = "translateY(" + Math.round(top) + "px)";
+      hi.style.height = Math.max(lh, Math.round(bottom - top)) + "px";
       hi.style.opacity = "1";
     }
 
@@ -205,9 +255,7 @@
       var held = Date.now() < userHoldUntil && !jumped && !forceScroll;
       var changed = (idx !== lastScrolledIdx) || jumped || forceScroll;
       if (changed && !held) {
-        var first = firstVisibleLine();
-        var last = first + visibleLineCount() - 1;
-        if (r.lineStartIdx < first || r.lineEndIdx > last || jumped || forceScroll) {
+        if (!isCueVisible(r) || jumped || forceScroll) {
           scrollToLine(r.lineStartIdx);
         }
         lastScrolledIdx = idx;
@@ -274,6 +322,7 @@
 
     window.addEventListener("resize", function () {
       lh = parseFloat(getComputedStyle(ta).lineHeight || "0") || lh;
+      metricsDirty = true;
       if (lastIdx >= 0 && parsed.ranges[lastIdx]) {
         var r = parsed.ranges[lastIdx];
         updateHighlight(r.lineStartIdx, r.lineEndIdx);
@@ -283,6 +332,7 @@
     // Re-parse on edit
     ta.addEventListener("input", function () {
       parsed = findCueRanges(ta.value);
+      metricsDirty = true;
       lastIdx = -1;
       lastScrolledIdx = -1;
       holdUser();
@@ -358,9 +408,17 @@
       if (followMode) syncEditorToPlayer(true);
     }, 250);
 
+    // the textarea can be resized by the user (resize handle) or by the layout
+    try {
+      if (window.ResizeObserver) {
+        new ResizeObserver(function () { metricsDirty = true; }).observe(ta);
+      }
+    } catch (e) {}
+
     // Cleanup
     window.addEventListener("beforeunload", function () {
       try { clearInterval(pollTimer); } catch (e) {}
+      try { mirror.remove(); } catch (e) {}
     });
   });
 })();
