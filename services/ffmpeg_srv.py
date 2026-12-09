@@ -196,6 +196,36 @@ async def _run_proc(cmd: List[str]) -> int:
     return proc.returncode
 
 
+async def async_remux_faststart(input_path: str, out_path: str, timeout_sec: float = 900.0) -> bool:
+    """
+    Rewrites the container without re-encoding (streams are copied): the index goes to the front of the file and the
+    fragments (if any) are merged. Used for fragmented MP4 and for files with `moov` stored after `mdat`.
+    """
+    if not _have("ffmpeg"):
+        return False
+    if not os.path.exists(input_path):
+        return False
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", input_path,
+        "-map", "0:v?", "-map", "0:a?",
+        "-c", "copy",
+        "-movflags", "+faststart",
+        "-f", "mp4",
+        out_path,
+    ]
+    try:
+        rc = await asyncio.wait_for(_run_proc(cmd), timeout=timeout_sec)
+    except Exception:
+        try:
+            if os.path.exists(out_path):
+                os.remove(out_path)
+        except Exception:
+            pass
+        return False
+    return rc == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 0
+
+
 async def async_probe_duration_seconds(input_path: str) -> Optional[int]:
     if not _have("ffprobe"):
         return None

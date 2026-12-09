@@ -40,7 +40,9 @@ from services.ffmpeg_srv import (
     pick_thumbnail_offsets,
     async_probe_duration_seconds,
     async_generate_animated_preview,
+    async_remux_faststart,
 )
+from utils.mp4_ut import mp4_needs_remux
 from services.search.indexer_srch import fire_and_forget_reindex, delete_from_index
 from utils.idgen_ut import gen_id
 from utils.security_ut import get_current_user
@@ -163,6 +165,80 @@ async def _bg_cleanup_after_delete(storage_client: StorageClient, storage_rel: s
 
     except Exception as e:
         print(f"[ERROR] Cleanup failed for video_id={video_id}: {e}")
+
+
+async def _write_local_file_to_storage(storage_client: StorageClient, rel_path: str, src_abs: str) -> None:
+    writer_ctx = storage_client.open_writer(rel_path, overwrite=True)
+    if inspect.isawaitable(writer_ctx):
+        writer_ctx = await writer_ctx
+    if hasattr(writer_ctx, "__aenter__"):
+        async with writer_ctx as out:
+            with open(src_abs, "rb") as lf:
+                while True:
+                    chunk = lf.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    wr = out.write(chunk)
+                    if inspect.isawaitable(wr):
+                        await wr
+    else:
+        with writer_ctx as out:
+            with open(src_abs, "rb") as lf:
+                while True:
+                    chunk = lf.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+
+
+async def _fix_container_if_needed(
+    storage_client: StorageClient,
+    original_rel_path: str,
+    original_abs_path: str,
+    video_id: str,
+) -> bool:
+    """
+    A fragmented MP4 (or an MP4 with the index at the end) is rewritten without re-encoding (ffmpeg -c copy,
+    +faststart): otherwise a browser reads such a file piece by piece for minutes before it knows the duration.
+    The original is replaced only when the rewritten file is valid and has the same duration; on any problem
+    the uploaded file stays untouched. Files that are fine (normal MP4, real WebM) are not touched at all.
+    """
+    import tempfile
+
+    reason = mp4_needs_remux(original_abs_path)
+    if not reason:
+        return False
+
+    fix_dir = tempfile.mkdtemp(prefix="yt_fix_")
+    fixed_abs = os.path.join(fix_dir, "original_fixed.mp4")
+    try:
+        t0 = time.time()
+        ok = await async_remux_faststart(original_abs_path, fixed_abs)
+        if not ok:
+            print(f"[UPLOAD] remux failed, keeping the original video_id={video_id} reason={reason}")
+            return False
+
+        dur_old = await async_probe_duration_seconds(original_abs_path)
+        dur_new = await async_probe_duration_seconds(fixed_abs)
+        if not dur_new or (dur_old and abs(dur_new - dur_old) > max(2, int(dur_old * 0.01))):
+            print(f"[UPLOAD] remux gave a different duration ({dur_old} -> {dur_new}), keeping the original video_id={video_id}")
+            return False
+
+        if mp4_needs_remux(fixed_abs):
+            print(f"[UPLOAD] remux did not fix the container, keeping the original video_id={video_id}")
+            return False
+
+        if os.path.realpath(original_abs_path) != os.path.realpath(storage_client.to_abs(original_rel_path)):
+            # remote storage: the local file is a temporary copy, the original lives in the storage
+            await _write_local_file_to_storage(storage_client, original_rel_path, fixed_abs)
+        shutil.copyfile(fixed_abs, original_abs_path)
+        print(f"[UPLOAD] container fixed (no re-encoding) video_id={video_id} reason={reason} took={time.time() - t0:.1f}s")
+        return True
+    except Exception as e:
+        print(f"[UPLOAD] container fix failed, keeping the original video_id={video_id}: {e!r}")
+        return False
+    finally:
+        shutil.rmtree(fix_dir, ignore_errors=True)
 
 
 async def _probe_basic_video_info_ffprobe(abs_path: str) -> Dict[str, Any]:
@@ -531,6 +607,8 @@ async def upload_video(
                     if chunk:
                         with open(original_abs_path, "ab") as lf:
                             lf.write(chunk)
+
+        await _fix_container_if_needed(storage_client, original_rel_path, original_abs_path, video_id)
 
         duration = await async_probe_duration_seconds(original_abs_path)
 
