@@ -314,6 +314,143 @@ async def video_translations_page(request: Request, video_id: str) -> Any:
         await release_conn(conn)
 
 
+async def _follow_job(storage_client: StorageClient, video_id: str, storage_rel: str, job_id: str, job_server: str,
+                      target_langs: Optional[List[str]] = None) -> None:
+    """Waits for the engine job, then fetches the result once and stores the VTT files. Runs as a background task."""
+    print(f"[YTTRANS] job queued video_id={video_id} job_id={job_id} server={job_server} langs={target_langs or '?'}")
+    try:
+        pr: Dict[str, Any] = {"state": "running", "percent": -1, "message": "", "ready_langs": [], "total_langs": 0}
+
+        # Poll partial until DONE/FAILED (a long video on a CPU model takes hours, not minutes)
+        import time as _time
+        deadline = _time.monotonic() + 12 * 3600
+        while _time.monotonic() < deadline:
+            pr = await get_partial_result(job_id, server=job_server)
+
+            # Persist last known status (used by UI). If the meta no longer points to this job
+            # (Reset all, or a newer job was started), this worker is obsolete: stop without writing anything.
+            try:
+                async with _meta_lock(video_id):
+                    trans_meta2 = await _read_translations_meta(storage_client, storage_rel)
+                    if (trans_meta2.get("job_id") or "") != job_id:
+                        print(f"[YTTRANS] job superseded (stop) video_id={video_id} job_id={job_id}")
+                        return
+                    trans_meta2["job_server"] = job_server
+                    trans_meta2["job_state"] = pr.get("state") or trans_meta2.get("job_state") or ""
+                    trans_meta2["job_message"] = pr.get("message") or trans_meta2.get("job_message") or ""
+                    import time
+                    trans_meta2["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    await _write_translations_meta(storage_client, storage_rel, trans_meta2)
+            except Exception as e:
+                print(f"[YTTRANS] meta status write failed video_id={video_id}: {e}")
+
+            st = (pr.get("state") or "").lower()
+            if st in ("done", "failed"):
+                break
+
+            await asyncio.sleep(2.0)
+
+        if (pr.get("state") or "").lower() != "done":
+            print(f"[YTTRANS] job failed video_id={video_id} job_id={job_id} server={job_server} msg={pr.get('message')}")
+            return
+
+        # DONE: fetch VTT exactly once (one-shot contract)
+        trans_meta3 = await _read_translations_meta(storage_client, storage_rel)
+        if (trans_meta3.get("job_id") or "") != job_id:
+            print(f"[YTTRANS] job superseded before fetch (skip) video_id={video_id} job_id={job_id}")
+            return
+        if bool(trans_meta3.get("job_result_fetched")):
+            print(f"[YTTRANS] result already fetched (skip) video_id={video_id} job_id={job_id}")
+            return
+
+        vid, default_lang, entries, meta = await get_result(job_id, server=job_server)
+
+        captions_dir = os.path.join(storage_rel, "captions")
+        await _touch_dir(storage_client, captions_dir)
+
+        # speaker colours of the source captions (if any) are kept in the translations
+        colour_src = ""
+        try:
+            colour_src = await _read_text(storage_client, os.path.join(captions_dir, "captions.vtt"), encoding="utf-8")
+        except Exception:
+            colour_src = ""
+        if not has_speaker_tags(colour_src):
+            colour_src = ""
+
+        wrote_langs: List[str] = []
+        for lang_code, vtt_text in entries:
+            if not lang_code:
+                continue
+            rel = os.path.join(captions_dir, f"{lang_code}.vtt")
+            if colour_src:
+                try:
+                    vtt_text, _tinfo = copy_speaker_tags(colour_src, vtt_text or "")
+                except Exception as e:
+                    print(f"[YTTRANS] speaker tags copy failed lang={lang_code} video_id={video_id}: {e}")
+            try:
+                await _write_bytes(storage_client, rel, (vtt_text or "").encode("utf-8"))
+                wrote_langs.append(lang_code)
+            except Exception as e:
+                print(f"[YTTRANS] write failed lang={lang_code} video_id={video_id}: {e}")
+
+        async with _meta_lock(video_id):
+            trans_meta = await _read_translations_meta(storage_client, storage_rel)
+            if (trans_meta.get("job_id") or "") != job_id:
+                print(f"[YTTRANS] job superseded before save (skip meta) video_id={video_id} job_id={job_id}")
+                return
+            existing = set(trans_meta.get("langs") or [])
+            for l in wrote_langs:
+                existing.add(l)
+            trans_meta["langs"] = sorted(existing)
+            if default_lang:
+                trans_meta["default_lang"] = default_lang
+            elif not trans_meta.get("default_lang"):
+                trans_meta["default_lang"] = "auto"
+            trans_meta["video_id"] = video_id
+            trans_meta["engine"] = meta.get("engine") or trans_meta.get("engine") or ""
+            trans_meta["job_id"] = job_id
+            trans_meta["job_server"] = job_server
+            if wrote_langs:
+                trans_meta["job_state"] = "done"
+                trans_meta["job_message"] = ""
+            else:
+                trans_meta["job_state"] = "failed"
+                trans_meta["job_message"] = "translation finished but nothing was saved (see engine log)"
+            trans_meta["job_result_fetched"] = True
+            import time
+            trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            await _write_translations_meta(storage_client, storage_rel, trans_meta)
+        print(f"[YTTRANS] translations written video_id={video_id} langs={wrote_langs}")
+    except Exception as e:
+        import traceback
+        print(f"[YTTRANS] worker failed video_id={video_id} job_id={job_id}: {e}\n{traceback.format_exc()}")
+        # do not leave the page with a green 'done' and no files
+        try:
+            async with _meta_lock(video_id):
+                mf = await _read_translations_meta(storage_client, storage_rel)
+                if (mf.get("job_id") or "") == job_id and not mf.get("job_result_fetched"):
+                    mf["job_state"] = "failed"
+                    mf["job_message"] = f"result was not saved: {e}"[:300]
+                    await _write_translations_meta(storage_client, storage_rel, mf)
+        except Exception as e2:
+            print(f"[YTTRANS] cannot store failure state video_id={video_id}: {e2}")
+# Background tasks that follow engine jobs (job_id -> task). The task lives in this process: after a restart of the
+# application it is gone, so the progress poll below starts a new one for a job whose result was not fetched yet.
+_followers: Dict[str, "asyncio.Task[None]"] = {}
+
+
+def _ensure_follower(storage_client: StorageClient, video_id: str, storage_rel: str, job_id: str, job_server: str,
+                     target_langs: Optional[List[str]] = None) -> bool:
+    t = _followers.get(job_id)
+    if t is not None and not t.done():
+        return False
+    task = asyncio.create_task(_follow_job(storage_client, video_id, storage_rel, job_id, job_server, target_langs))
+    _followers[job_id] = task
+    task.add_done_callback(lambda _t, _j=job_id: _followers.pop(_j, None) if _followers.get(_j) is _t else None)
+    return True
+
+
+
 @router.post("/manage/video/{video_id}/translations/generate", response_class=HTMLResponse)
 async def translations_generate(
     request: Request,
@@ -389,126 +526,7 @@ async def translations_generate(
     except Exception as e:
         print(f"[YTTRANS] meta job_id write failed video_id={video_id}: {e}")
 
-    async def _bg_worker() -> None:
-        print(f"[YTTRANS] job queued video_id={video_id} job_id={job_id} server={job_server} langs={target_langs}")
-        try:
-            pr: Dict[str, Any] = {"state": "running", "percent": -1, "message": "", "ready_langs": [], "total_langs": 0}
-
-            # Poll partial until DONE/FAILED (a long video on a CPU model takes hours, not minutes)
-            import time as _time
-            deadline = _time.monotonic() + 12 * 3600
-            while _time.monotonic() < deadline:
-                pr = await get_partial_result(job_id, server=job_server)
-
-                # Persist last known status (used by UI). If the meta no longer points to this job
-                # (Reset all, or a newer job was started), this worker is obsolete: stop without writing anything.
-                try:
-                    async with _meta_lock(video_id):
-                        trans_meta2 = await _read_translations_meta(storage_client, storage_rel)
-                        if (trans_meta2.get("job_id") or "") != job_id:
-                            print(f"[YTTRANS] job superseded (stop) video_id={video_id} job_id={job_id}")
-                            return
-                        trans_meta2["job_server"] = job_server
-                        trans_meta2["job_state"] = pr.get("state") or trans_meta2.get("job_state") or ""
-                        trans_meta2["job_message"] = pr.get("message") or trans_meta2.get("job_message") or ""
-                        import time
-                        trans_meta2["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                        await _write_translations_meta(storage_client, storage_rel, trans_meta2)
-                except Exception as e:
-                    print(f"[YTTRANS] meta status write failed video_id={video_id}: {e}")
-
-                st = (pr.get("state") or "").lower()
-                if st in ("done", "failed"):
-                    break
-
-                await asyncio.sleep(2.0)
-
-            if (pr.get("state") or "").lower() != "done":
-                print(f"[YTTRANS] job failed video_id={video_id} job_id={job_id} server={job_server} msg={pr.get('message')}")
-                return
-
-            # DONE: fetch VTT exactly once (one-shot contract)
-            trans_meta3 = await _read_translations_meta(storage_client, storage_rel)
-            if (trans_meta3.get("job_id") or "") != job_id:
-                print(f"[YTTRANS] job superseded before fetch (skip) video_id={video_id} job_id={job_id}")
-                return
-            if bool(trans_meta3.get("job_result_fetched")):
-                print(f"[YTTRANS] result already fetched (skip) video_id={video_id} job_id={job_id}")
-                return
-
-            vid, default_lang, entries, meta = await get_result(job_id, server=job_server)
-
-            captions_dir = os.path.join(storage_rel, "captions")
-            await _touch_dir(storage_client, captions_dir)
-
-            # speaker colours of the source captions (if any) are kept in the translations
-            colour_src = ""
-            try:
-                colour_src = await _read_text(storage_client, os.path.join(captions_dir, "captions.vtt"), encoding="utf-8")
-            except Exception:
-                colour_src = ""
-            if not has_speaker_tags(colour_src):
-                colour_src = ""
-
-            wrote_langs: List[str] = []
-            for lang_code, vtt_text in entries:
-                if not lang_code:
-                    continue
-                rel = os.path.join(captions_dir, f"{lang_code}.vtt")
-                if colour_src:
-                    try:
-                        vtt_text, _tinfo = copy_speaker_tags(colour_src, vtt_text or "")
-                    except Exception as e:
-                        print(f"[YTTRANS] speaker tags copy failed lang={lang_code} video_id={video_id}: {e}")
-                try:
-                    await _write_bytes(storage_client, rel, (vtt_text or "").encode("utf-8"))
-                    wrote_langs.append(lang_code)
-                except Exception as e:
-                    print(f"[YTTRANS] write failed lang={lang_code} video_id={video_id}: {e}")
-
-            async with _meta_lock(video_id):
-                trans_meta = await _read_translations_meta(storage_client, storage_rel)
-                if (trans_meta.get("job_id") or "") != job_id:
-                    print(f"[YTTRANS] job superseded before save (skip meta) video_id={video_id} job_id={job_id}")
-                    return
-                existing = set(trans_meta.get("langs") or [])
-                for l in wrote_langs:
-                    existing.add(l)
-                trans_meta["langs"] = sorted(existing)
-                if default_lang:
-                    trans_meta["default_lang"] = default_lang
-                elif not trans_meta.get("default_lang"):
-                    trans_meta["default_lang"] = "auto"
-                trans_meta["video_id"] = video_id
-                trans_meta["engine"] = meta.get("engine") or trans_meta.get("engine") or ""
-                trans_meta["job_id"] = job_id
-                trans_meta["job_server"] = job_server
-                if wrote_langs:
-                    trans_meta["job_state"] = "done"
-                    trans_meta["job_message"] = ""
-                else:
-                    trans_meta["job_state"] = "failed"
-                    trans_meta["job_message"] = "translation finished but nothing was saved (see engine log)"
-                trans_meta["job_result_fetched"] = True
-                import time
-                trans_meta["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-                await _write_translations_meta(storage_client, storage_rel, trans_meta)
-            print(f"[YTTRANS] translations written video_id={video_id} langs={wrote_langs}")
-        except Exception as e:
-            import traceback
-            print(f"[YTTRANS] worker failed video_id={video_id} job_id={job_id}: {e}\n{traceback.format_exc()}")
-            # do not leave the page with a green 'done' and no files
-            try:
-                async with _meta_lock(video_id):
-                    mf = await _read_translations_meta(storage_client, storage_rel)
-                    if (mf.get("job_id") or "") == job_id:
-                        mf["job_state"] = "failed"
-                        mf["job_message"] = f"result was not saved: {e}"[:300]
-                        await _write_translations_meta(storage_client, storage_rel, mf)
-            except Exception as e2:
-                print(f"[YTTRANS] cannot store failure state video_id={video_id}: {e2}")
-
-    asyncio.create_task(_bg_worker())
+    _ensure_follower(storage_client, video_id, storage_rel, job_id, job_server, target_langs)
     return RedirectResponse(url=f"/manage/video/{video_id}/translations", status_code=303)
 
 
@@ -761,6 +779,16 @@ async def translations_progress(request: Request, video_id: str = Query(...)) ->
         pr = await get_partial_result(job_id, server=job_server or None)
     except Exception as e:
         return JSONResponse({"ok": False, "error": f"partial_failed:{e}"}, status_code=502)
+
+    # The task that fetches the result lives in the application process. If the application was restarted while the engine was
+    # working, nobody would fetch the result (and the page would stay at "saved 0/N"): follow the job again.
+    try:
+        if (job_server and not meta.get("job_result_fetched") and (meta.get("job_state") or "") != "failed"
+                and (pr.get("state") or "").lower() in ("queued", "running", "done")):
+            if _ensure_follower(storage_client, video_id, storage_rel, job_id, job_server):
+                print(f"[YTTRANS] follower restarted video_id={video_id} job_id={job_id} state={pr.get('state')}")
+    except Exception as e:
+        print(f"[YTTRANS] cannot restart follower video_id={video_id}: {e}")
 
     return JSONResponse(
         {
