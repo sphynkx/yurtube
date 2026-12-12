@@ -32,7 +32,7 @@ _RPC_TIMEOUT_SEC = float((os.getenv("YTDESC_RPC_TIMEOUT", "") or "30").strip() o
 _CHUNK = 256 * 1024
 _MAX_MSG = 8 * 1024 * 1024
 
-_last_good: Dict[str, Any] = {"server": None, "ts": 0.0}
+_last_good: Dict[str, Any] = {"server": None, "ts": 0.0, "up": True}
 
 
 class YTDescError(Exception):
@@ -111,10 +111,19 @@ async def pick_server() -> YTDescServer:
         return cached
     for s in servers:
         if await _healthcheck(s):
-            _last_good.update(server=s, ts=now)
+            _last_good.update(server=s, ts=now, up=True)
             return s
-    _last_good.update(server=servers[0], ts=now)
+    _last_good.update(server=servers[0], ts=now, up=False)
     return servers[0]
+
+
+async def available() -> bool:
+    """True when some configured server answers its health check (the same few-seconds cache as pick_server)."""
+    try:
+        await pick_server()
+    except YTDescError:
+        return False
+    return bool(_last_good.get("up", True))
 
 
 class _Conn:

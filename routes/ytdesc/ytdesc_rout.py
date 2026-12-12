@@ -16,6 +16,7 @@ from config.config import settings
 from db import get_conn, release_conn
 from db.ytdesc.ytdesc_db import get_video_for_ask
 from services.ytdesc import claude_chat_srv as claude
+from services.ytdesc import claude_local_srv as local
 from services.ytdesc import ytdesc_client_srv as ytd
 from services.ytdesc import ytdesc_desc_srv as ydesc
 from services.ytdesc import ytdesc_jobs_srv as yjobs
@@ -86,7 +87,10 @@ async def _session_ctx(request: Request, session_id: str):
     if not ytd.is_enabled():
         return user, None, None, _err("disabled", "Ask question is not configured on this server", 503)
     try:
-        sess = await ytd.get_session(user["user_uid"], session_id)
+        if local.is_local(session_id):          # a chat made while the service was unavailable (kept in memory)
+            sess = local.get_session(user["user_uid"], session_id)
+        else:
+            sess = await ytd.get_session(user["user_uid"], session_id)
     except ytd.YTDescError as e:
         return user, None, None, _ytd_err(e)
     video = await _load_video(sess["video_id"])
@@ -135,14 +139,15 @@ async def ask_state(request: Request, v: str = "") -> Any:
     storage: StorageClient = request.app.state.storage
     rel = video["storage_path"]
     out: Dict[str, Any] = {"ok": True, "video_id": v, "is_owner": str(video.get("author_uid")) == user["user_uid"]}
+    down = await local.is_active()      # Claude is configured and the service does not answer: the reduced chat (see claude_local_srv)
     try:
         manifest = await ydesc.read_manifest(storage, rel)
         out["description"] = {"present": manifest is not None, "ready": bool(manifest and manifest.get("status") == "ready"),
                               "generator": (manifest or {}).get("generator", "")}
         out["can_make_demo"] = bool(out["is_owner"]) and await storage.exists(f"{rel.strip('/')}/captions/captions.vtt")
         # captions are generated automatically if they are missing, so only the owner and a processed video are needed
-        out["can_describe"] = bool(out["is_owner"]) and video.get("processing_status") == "ready"
-        if out["is_owner"]:
+        out["can_describe"] = bool(out["is_owner"]) and video.get("processing_status") == "ready" and not down
+        if out["is_owner"] and not down:
             try:
                 pv = yjobs.prep_view(v)
                 if pv and pv["state"] == "running":
@@ -153,8 +158,16 @@ async def ask_state(request: Request, v: str = "") -> Any:
             except Exception:
                 pass
         if out["description"]["ready"]:
-            out["models"] = claude.filter_models(await ytd.list_models())
-            out["sessions"] = await ytd.list_sessions(user["user_uid"], v)
+            if down:
+                out["models"], out["sessions"], out["service_down"] = local.models(), [], True
+            else:
+                try:
+                    out["models"] = claude.filter_models(await ytd.list_models())
+                    out["sessions"] = await ytd.list_sessions(user["user_uid"], v)
+                except ytd.YTDescError as e:
+                    if not (local.is_unreachable(e) and claude.configured()):       # the service went away just now
+                        raise
+                    out["models"], out["sessions"], out["service_down"] = local.models(), [], True
     except ytd.YTDescError as e:
         return _ytd_err(e)
     return JSONResponse(out, headers={"Cache-Control": "no-store"})
@@ -255,10 +268,22 @@ async def ask_create_session(request: Request) -> Any:
         return err
     if claude.handles(str(body.get("model") or "")) and not claude.configured():
         return _err("disabled", "Claude is not configured on this site", 503)
+    storage = request.app.state.storage
+    title = str(body.get("title") or "")
+
+    async def _reduced():       # the service does not answer: a chat kept in memory, answered by Claude
+        if not await ydesc.is_ready(storage, video["storage_path"]):
+            return _err("not_ready", "description is not ready", 409)
+        return {"ok": True, "session": local.create(user["user_uid"], v, title)}
+
+    if await local.is_active():
+        return await _reduced()
     try:
-        h = await ydesc.ensure_uploaded(request.app.state.storage, video["storage_path"], v)
-        sess = await ytd.create_session(user["user_uid"], v, h, str(body.get("model") or ""), str(body.get("title") or ""))
+        h = await ydesc.ensure_uploaded(storage, video["storage_path"], v)
+        sess = await ytd.create_session(user["user_uid"], v, h, str(body.get("model") or ""), title)
     except ytd.YTDescError as e:
+        if local.is_unreachable(e) and claude.configured():
+            return await _reduced()
         return _ytd_err(e)
     return {"ok": True, "session": sess}
 
@@ -269,7 +294,7 @@ async def ask_history(request: Request, session_id: str) -> Any:
     if err:
         return err
     try:
-        msgs = await ytd.get_history(user["user_uid"], session_id)
+        msgs = local.history(user["user_uid"], session_id) if local.is_local(session_id) else await ytd.get_history(user["user_uid"], session_id)
     except ytd.YTDescError as e:
         return _ytd_err(e)
     return JSONResponse({"ok": True, "session": sess, "messages": msgs}, headers={"Cache-Control": "no-store"})
@@ -283,7 +308,7 @@ async def ask_delete_session(request: Request, session_id: str) -> Any:
     if not user:
         return _err("login_required", "please log in", 401)
     try:
-        n = await ytd.delete_session(user["user_uid"], session_id)
+        n = local.delete(user["user_uid"], session_id) if local.is_local(session_id) else await ytd.delete_session(user["user_uid"], session_id)
     except ytd.YTDescError as e:
         return _ytd_err(e)
     return {"ok": True, "deleted": n}
@@ -306,7 +331,11 @@ async def ask_send(request: Request, session_id: str) -> Any:
     if len(text) > _MAX_TEXT:
         return _err("limit", "message is too long", 400)
 
-    source = (claude.send if claude.handles(sess.get("model", "")) else ytd.send_message)
+    if local.is_local(session_id):
+        def source(uid, sid, txt, fids):
+            return local.send(request.app.state.storage, video, uid, sid, txt)
+    else:
+        source = (claude.send if claude.handles(sess.get("model", "")) else ytd.send_message)
 
     async def gen() -> AsyncIterator[bytes]:
         async for ev in source(user["user_uid"], session_id, text, file_ids):
