@@ -492,6 +492,19 @@ async def translations_generate(
     except Exception:
         src_vtt = "WEBVTT\n\n"
 
+    # A double click (or a second tab) must not start a second job for the same video: it would supersede the first one,
+    # whose result nobody would then fetch. While the engine still works on the saved job, the request is ignored.
+    try:
+        cur = await _read_translations_meta(storage_client, storage_rel)
+        cur_job, cur_server = (cur.get("job_id") or "").strip(), (cur.get("job_server") or "").strip()
+        if cur_job and not cur.get("job_result_fetched") and (cur.get("job_state") or "") != "failed":
+            cur_pr = await get_partial_result(cur_job, server=cur_server or None)
+            if (cur_pr.get("state") or "").lower() in ("queued", "running"):
+                print(f"[YTTRANS] generate ignored: job {cur_job} is still {cur_pr.get('state')} video_id={video_id}")
+                return RedirectResponse(url=f"/manage/video/{video_id}/translations", status_code=303)
+    except Exception as e:
+        print(f"[YTTRANS] active job check failed video_id={video_id}: {e}")
+
     # translation engine chosen in the form (the service validates it against its own list)
     engine_id = (engine or "").strip()
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.+\-]{0,63}$", engine_id):
