@@ -1,3 +1,4 @@
+import { cueMarkupToFragment } from './cue_markup.js';
 /**
  * Subtitles/Captions functionality for embed player
  * Extracted from embed.core.js for better modularity
@@ -102,7 +103,7 @@ function applySpeakerPalette(el) {
 
 /**
  * Render a cue into the overlay box. Uses cue.getCueAsHTML() so WebVTT markup
- * (<c.spkN>, <i>, <b>, <u>) is rendered; falls back to plain text.
+ * (<c.spkN>, <i>, <b>, <u>, <s>, <sub>, <sup>, <a href>) is rendered by cue_markup.js; falls back to plain text.
  * Re-renders only when the cue changes (avoids DOM churn on every timeupdate).
  */
 function renderCueInto(box, cue) {
@@ -114,7 +115,10 @@ function renderCueInto(box, cue) {
   if (!cue) return;
   let frag = null;
   try {
-    if (typeof cue.getCueAsHTML === 'function') frag = cue.getCueAsHTML();
+    frag = cueMarkupToFragment(String(cue.text || '').replace(/\r/g, ''));
+  } catch {}
+  try {
+    if (!frag && typeof cue.getCueAsHTML === 'function') frag = cue.getCueAsHTML();
   } catch {}
   if (frag) box.appendChild(frag);
   else box.textContent = String(cue.text || '').replace(/\r/g, '');

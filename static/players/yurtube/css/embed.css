@@ -206,6 +206,11 @@ html, body { height:100%; background:#000; font-family:var(--yrp-font); }
   display: inline-block; /* keep element present, but zero-sized with no visuals */
 }
 
+/* Extra cue markup (js/src/cue_markup.js): sub/sup must not change the line height */
+.yrp-embed-captions-text sub, .yrp-embed-captions-text sup { font-size: .75em; line-height: 0; }
+.yrp-embed-captions-text s { text-decoration: line-through; }
+.yrp-embed-captions-text a { color: #8ab4f8; text-decoration: underline; }
+
 /* guard against min-height artifacts */
 .yrp-embed-captions-text {
   min-height: 0;

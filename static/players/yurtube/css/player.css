@@ -383,6 +383,11 @@
   display: inline-block;
 }
 
+/* Extra cue markup (js/src/cue_markup.js): sub/sup must not change the line height */
+.yrp-captions-text sub, .yrp-captions-text sup { font-size: .75em; line-height: 0; }
+.yrp-captions-text s { text-decoration: line-through; }
+.yrp-captions-text a { color: #8ab4f8; text-decoration: underline; }
+
 /* guard against whitespace-only (if any) */
 .yrp-captions-text {
   /* prevent default min-height artifacts */
