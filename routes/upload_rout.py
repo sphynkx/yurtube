@@ -429,6 +429,7 @@ async def upload_video(
     status: str = Form("private"),
     category_id: Optional[str] = Form(None),
     permit_download: bool = Form(False),
+    enable_comments: bool = Form(False),
     is_age_restricted: bool = Form(False),
     is_made_for_kids: bool = Form(False),
     generate_captions_flag: Optional[int] = Form(0, alias="generate_captions"),
@@ -462,6 +463,7 @@ async def upload_video(
                 "status": status,
                 "category_id": cat_id,
                 "permit_download": bool(permit_download),
+                "enable_comments": bool(enable_comments),
                 "is_age_restricted": is_age_restricted,
                 "is_made_for_kids": is_made_for_kids,
             }
@@ -567,6 +569,7 @@ async def upload_video(
             permit_download=bool(permit_download),
             is_age_restricted=is_age_restricted,
             is_made_for_kids=is_made_for_kids,
+            allow_comments=bool(enable_comments),
         )
 
         local_job_id = None
@@ -614,6 +617,11 @@ async def upload_video(
 
         src_info = await _probe_basic_video_info_ffprobe(original_abs_path)
         src_info["duration_sec"] = duration
+        try:
+            from services.video_info_srv import save_source_info
+            await save_source_info(storage_client, storage_rel, src_info, file.filename)
+        except Exception as e:
+            print(f"[UPLOAD] source info not saved video_id={video_id}: {e!r}")
         suggested_variants = compute_suggested_variants(
             src_info,
             prefer_container="mp4",

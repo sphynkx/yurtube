@@ -165,7 +165,12 @@ async def edit_page(request: Request, v: str = Query(..., min_length=12, max_len
     finally:
         await release_conn(conn)
 
-    csrf_token = _gen_csrf_token()
+    # One token per browser session: a new token on every page view made the forms of the OTHER open tabs stale
+    # (the cookie is shared by all tabs) -> "csrf_required" until the page was reloaded.
+    csrf_token = _get_csrf_cookie(request)
+    new_csrf = not csrf_token
+    if new_csrf:
+        csrf_token = _gen_csrf_token()
     resp = templates.TemplateResponse(
         "manage/edit_video.html",
         {
@@ -184,7 +189,8 @@ async def edit_page(request: Request, v: str = Query(..., min_length=12, max_len
         },
         headers={"Cache-Control": "no-store"},
     )
-    resp.set_cookie(getattr(settings, "CSRF_COOKIE_NAME", "yt_csrf"), csrf_token, httponly=False, samesite="none", secure=True, path="/")
+    if new_csrf:
+        resp.set_cookie(getattr(settings, "CSRF_COOKIE_NAME", "yt_csrf"), csrf_token, httponly=False, samesite="none", secure=True, path="/")
     return resp
 
 
@@ -547,7 +553,10 @@ async def pick_thumb_page(request: Request, v: str = Query(..., min_length=12, m
     finally:
         await release_conn(conn)
 
-    csrf_token = _gen_csrf_token()
+    csrf_token = _get_csrf_cookie(request)
+    new_csrf = not csrf_token
+    if new_csrf:
+        csrf_token = _gen_csrf_token()
     resp = templates.TemplateResponse(
         "manage/pick_thumbnail.html",
         {
@@ -568,14 +577,15 @@ async def pick_thumb_page(request: Request, v: str = Query(..., min_length=12, m
     # IMPORTANT: Secure cookie only works on HTTPS.
     # If you use HTTP in dev/LAN, cookie won't be saved, CSRF breaks.
     is_https = (request.url.scheme or "").lower() == "https"
-    resp.set_cookie(
-        getattr(settings, "CSRF_COOKIE_NAME", "yt_csrf"),
-        csrf_token,
-        httponly=False,
-        samesite="none" if is_https else "lax",
-        secure=True if is_https else False,
-        path="/",
-    )
+    if new_csrf:
+        resp.set_cookie(
+            getattr(settings, "CSRF_COOKIE_NAME", "yt_csrf"),
+            csrf_token,
+            httponly=False,
+            samesite="none" if is_https else "lax",
+            secure=True if is_https else False,
+            path="/",
+        )
     return resp
 
 

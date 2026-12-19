@@ -498,8 +498,28 @@
     clearTimeout(pollTimer);
     elDemoBtn.disabled = false; elRegen.disabled = false; elCancelJob.hidden = true;
   }
+  // Rough time left for the CURRENT stage: from how fast it moved since this page began to watch it
+  // (every stage has its own speed, so there is no honest estimate for the whole job).
+  var eta = { key: '', t0: 0, f0: 0 };
+  function etaText(j) {
+    var f = -1;
+    if (j.total > 0) f = j.done / j.total;
+    else if (j.percent >= 0) f = j.percent / 100;
+    if (f < 0 || f >= 1) { eta.key = ''; return ''; }
+    var key = String(j.stage || '');
+    var now = Date.now();
+    if (eta.key !== key || f < eta.f0) { eta = { key: key, t0: now, f0: f }; return ''; }
+    var el = (now - eta.t0) / 1000;
+    if (el < 45 || f - eta.f0 < 0.005) return '';
+    var left = (1 - f) / ((f - eta.f0) / el);
+    if (!isFinite(left) || left <= 0) return '';
+    var txt = left < 90 ? 'less than 2 minutes' : left < 5400 ? Math.round(left / 60) + ' min' : (left / 3600).toFixed(1) + ' h';
+    return ' Left for this step: about ' + txt + '.';
+  }
   function jobText(j) {
     var tail = ' (you can leave this page, the work goes on)';
+    var more = etaText(j);
+    if (more) tail = more + tail;
     if (j.state === 'queued') return (j.queue_ahead > 0 ? 'Waiting in queue (' + j.queue_ahead + ' ahead)...' : 'Waiting for the start...') + tail;
     if (j.state === 'finalizing') return 'Saving the result...';
     var p = j.percent >= 0 ? ': ' + j.percent + '%' : '...';
@@ -509,6 +529,8 @@
     if (j.stage === 'events') return 'Listening for laughter and other sounds: ' + j.done + ' / ' + j.total + tail;
     if (j.stage === 'emotion') return 'Listening to the voices: ' + j.done + ' / ' + j.total + tail;
     if (j.stage === 'vision') return 'Looking through the video: ' + j.done + ' / ' + j.total + tail;
+    if (j.stage === 'frames') return 'Preparing the frames' + p + tail;
+    if (j.stage === 'mechanics') return (j.message === 'measuring' ? 'Measuring the movement (a long video can take hours)...' : 'Tracking the body and face: ' + j.done + ' / ' + j.total) + tail;
     if (j.stage === 'windows') return 'Summarizing fragments: ' + j.done + ' / ' + j.total + tail;
     if (j.stage === 'summary') return 'Writing the overview...' + tail;
     if (j.stage === 'wait') return (j.message || 'Waiting') + tail;

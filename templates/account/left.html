@@ -14,8 +14,13 @@
     <nav class="mc-nav-links">
       <a href="/watch?v={{ video_id }}">Open video</a>
       <a href="/manage/edit?v={{ video_id }}">Edit video</a>
+      <a href="/manage/video/{{ video_id }}/media">Sprites and Subtitles</a>
       <a href="/manage/video/{{ video_id }}/translations">Translate captions</a>
-      <a href="/ask?v={{ video_id }}">Ask about video (prototype)</a>
+      <a href="/ask?v={{ video_id }}">Generate description</a>
     </nav>
+    <hr class="mc-nav-sep">
+    <div class="mc-nav-title">Info</div>
+    <div class="mc-vinfo" id="mc-vinfo" data-video-id="{{ video_id }}">...</div>
+    <script src="/static/js/video_info.js?v={{ request.app.state.static_version }}"></script>
   {% endif %}
 </aside>

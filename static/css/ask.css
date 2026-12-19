@@ -65,3 +65,5 @@ span.tc-bad { text-decoration: line-through; color: #a33; }
 .ask-embed.ask-in-tab .ask-embed-toggle { display: none; }
 .ask-embed.ask-in-tab .ask-embed-panel { display: block !important; margin-top: 0; }
 @media (max-width: 640px) { .ask-embed .ask-log { height: 45vh; } }
+
+.mc-main .ask-page { max-width: none; margin: 0; padding-left: 0; padding-right: 0; }

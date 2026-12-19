@@ -14,6 +14,7 @@ async def create_video(
     is_age_restricted: bool,
     is_made_for_kids: bool,
     permit_download: bool = False,
+    allow_comments: bool = True,
 ) -> None:
     await conn.execute(
         """
@@ -21,9 +22,10 @@ async def create_video(
           video_id, author_uid, title, description, duration_sec, status,
           processing_status, storage_path, category_id,
           permit_download,
-          is_age_restricted, is_made_for_kids
+          is_age_restricted, is_made_for_kids,
+          allow_comments
         )
-        VALUES ($1,$2,$3,$4,0,$5,'uploaded',$6,$7,$8,$9,$10)
+        VALUES ($1,$2,$3,$4,0,$5,'uploaded',$6,$7,$8,$9,$10,$11)
         """,
         video_id,
         author_uid,
@@ -35,6 +37,7 @@ async def create_video(
         bool(permit_download),
         is_age_restricted,
         is_made_for_kids,
+        bool(allow_comments),
     )
 
 

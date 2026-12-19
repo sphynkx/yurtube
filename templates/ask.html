@@ -2,9 +2,15 @@
 {% block content %}
 <link rel="stylesheet" href="/static/css/ask.css?v={{ static_version }}">
 
+{% if is_owner %}
+<link rel="stylesheet" href="/static/css/manage/account_layout.css">
+<div class="manage-comments-layout">
+  {% include "account/left.html" %}
+  <main class="mc-main">
+{% endif %}
 <div class="ask-page" id="ask-root" data-video-id="{{ video_id }}" data-is-owner="{{ 1 if is_owner else 0 }}" data-csrf-cookie="{{ csrf_cookie_name }}">
   <div class="ask-top">
-    <h1 class="ask-title">Ask about the video</h1>
+    <h1 class="ask-title">{{ "Generate description" if is_owner else "Ask about the video" }}</h1>
     <a class="ask-back" href="/watch?v={{ video_id }}">&larr; {{ video_title }}</a>
   </div>
   <div class="ask-proto-note">Prototype page. The final "Ask question" block will live next to the player.</div>
@@ -50,6 +56,10 @@
     </div>
   </section>
 </div>
+{% if is_owner %}
+  </main>
+</div>
+{% endif %}
 
 <script src="/static/js/ask.js?v={{ static_version }}"></script>
 {% endblock %}

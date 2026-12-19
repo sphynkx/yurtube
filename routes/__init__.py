@@ -23,6 +23,7 @@ from routes.comments.vote_rout import router as comments_vote_router
 from routes.comments.update_rout import router as comments_update_router
 
 from .manage_comments import router as manage_comments_router
+from .video_info_rout import router as video_info_router
 
 from routes.notifications.notifications_rout import router as notifications_router
 
@@ -73,6 +74,7 @@ def register_routes(app: FastAPI) -> None:
     app.include_router(comments_update_router)
 
     app.include_router(manage_comments_router)
+    app.include_router(video_info_router)
 
     app.include_router(notifications_router)
 
