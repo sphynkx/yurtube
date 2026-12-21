@@ -11,7 +11,7 @@
   {% include "account/left.html" %}
   <main class="mc-main">
     <div class="mc-top-bar">
-      <h1 class="mc-page-title">Sprites and Subtitles</h1>
+      <h1 class="mc-page-title">Media tools</h1>
       <div class="mc-back-link">
         <a href="/manage">Back to My Videos</a>
       </div>
@@ -120,6 +120,10 @@ NOTE: Captions generation may take a long time.
             {{ model_options(last_opts) }}
           </select></label>
           {% endif %}
+          <label style="font-size:12px;" title="Standard is fine for clear speech. Poor audio: cleans the sound, retries doubtful passages, does not carry the previous text into the next window and decodes the long pauses once more. Slower, usually recovers more speech.">Recognition: <select name="asr_profile">
+            <option value="" {{ '' if last_opts.asr_profile == 'hard' else 'selected' }}>Standard</option>
+            <option value="hard" {{ 'selected' if last_opts.asr_profile == 'hard' else '' }}>Poor audio</option>
+          </select></label>
           <button id="btn-generate-captions" type="submit">Regenerate captions</button>
           <span id="captions-status" data-video-id="{{ video_id }}" style="margin-left:10px;font-size:12px;color:#555;"></span>
         </form>
@@ -158,6 +162,10 @@ NOTE: Captions generation may take a long time.
             {{ model_options(last_opts) }}
           </select></label>
           {% endif %}
+          <label style="font-size:12px;" title="Standard is fine for clear speech. Poor audio: cleans the sound, retries doubtful passages, does not carry the previous text into the next window and decodes the long pauses once more. Slower, usually recovers more speech.">Recognition: <select name="asr_profile">
+            <option value="" {{ '' if last_opts.asr_profile == 'hard' else 'selected' }}>Standard</option>
+            <option value="hard" {{ 'selected' if last_opts.asr_profile == 'hard' else '' }}>Poor audio</option>
+          </select></label>
           <button id="btn-generate-captions" type="submit">Generate captions</button>
           <span id="captions-status" data-video-id="{{ video_id }}" style="margin-left:10px;font-size:12px;color:#555;"></span>
         </form>

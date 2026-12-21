@@ -90,6 +90,11 @@ def _parse_diarize_model(raw: Optional[str]) -> Optional[str]:
     return v if _MODEL_ID_RE.match(v) else None
 
 
+def _parse_asr_profile(raw: Optional[str]) -> Optional[str]:
+    """Recognition profile of the form: "hard" (poor audio) or None (standard)."""
+    return "hard" if str(raw or "").strip().lower() == "hard" else None
+
+
 def _want_diarize(diarize: Optional[str], diarize_form: Optional[str]) -> bool:
     """
     HTML checkboxes send nothing when unchecked, so the forms also send a hidden "diarize_form" marker.
@@ -100,13 +105,15 @@ def _want_diarize(diarize: Optional[str], diarize_form: Optional[str]) -> bool:
     return bool(YTCMS_DIARIZE_DEFAULT)
 
 
-def _form_opts(lang: str, diarize: Optional[str], diarize_form: Optional[str], num_speakers: Optional[str], diarize_model: Optional[str]) -> Dict[str, Any]:
+def _form_opts(lang: str, diarize: Optional[str], diarize_form: Optional[str], num_speakers: Optional[str], diarize_model: Optional[str],
+               asr_profile: Optional[str] = None) -> Dict[str, Any]:
     """What was chosen in the form (kept in the DB and put back into the form next time)."""
     return {
         "lang": (lang or "auto").strip() or "auto",
         "diarize": _want_diarize(diarize, diarize_form),
         "num_speakers": _parse_num_speakers(num_speakers),
         "diarize_model": _parse_diarize_model(diarize_model),
+        "asr_profile": _parse_asr_profile(asr_profile),
     }
 
 
@@ -126,6 +133,7 @@ async def captions_process(
     diarize_form: Optional[str] = Form(None),
     num_speakers: Optional[str] = Form(None),
     diarize_model: Optional[str] = Form(None),
+    asr_profile: Optional[str] = Form(None),
     csrf_token: Optional[str] = Form(None),
 ) -> Any:
     user = get_current_user(request)
@@ -165,9 +173,10 @@ async def captions_process(
             diarize=_want_diarize(diarize, diarize_form),
             num_speakers=_parse_num_speakers(num_speakers),
             diarize_model=_parse_diarize_model(diarize_model),
+            asr_profile=_parse_asr_profile(asr_profile),
         )
         await remember_job(video_id, job_id, job_server, lang,
-                           opts=_form_opts(lang, diarize, diarize_form, num_speakers, diarize_model))
+                           opts=_form_opts(lang, diarize, diarize_form, num_speakers, diarize_model, asr_profile))
         _set_job_state(video_id, status="wait", percent=-1, job_id=job_id, job_server=job_server)
     except Exception as e:
         print(f"[YTCMS] submit failed video_id={video_id}: {e}")
@@ -337,6 +346,7 @@ async def captions_retry(
     diarize_form: Optional[str] = Form(None),
     num_speakers: Optional[str] = Form(None),
     diarize_model: Optional[str] = Form(None),
+    asr_profile: Optional[str] = Form(None),
     csrf_token: Optional[str] = Form(None),
 ):
     user = get_current_user(request)
@@ -374,9 +384,10 @@ async def captions_retry(
             diarize=_want_diarize(diarize, diarize_form),
             num_speakers=_parse_num_speakers(num_speakers),
             diarize_model=_parse_diarize_model(diarize_model),
+            asr_profile=_parse_asr_profile(asr_profile),
         )
         await remember_job(video_id, job_id, job_server, lang,
-                           opts=_form_opts(lang, diarize, diarize_form, num_speakers, diarize_model))
+                           opts=_form_opts(lang, diarize, diarize_form, num_speakers, diarize_model, asr_profile))
         _set_job_state(video_id, status="wait", percent=-1, job_id=job_id, job_server=job_server)
     except Exception as e:
         print(f"[YTCMS] retry submit failed video_id={video_id}: {e}")

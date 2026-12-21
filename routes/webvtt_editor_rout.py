@@ -1,9 +1,13 @@
 import os
 import re
-from typing import Optional, List, Dict
+import json
+import time
+import asyncio
+import logging
+from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, Request, Form, HTTPException, Query
-from fastapi.responses import RedirectResponse, HTMLResponse, Response
+from fastapi.responses import RedirectResponse, HTMLResponse, Response, JSONResponse
 
 from config.config import settings
 from utils.security_ut import get_current_user
@@ -16,6 +20,11 @@ from utils.url_ut import build_storage_url
 from services.ytstorage.base_srv import StorageClient
 
 router = APIRouter(tags=["webvtt"])
+log = logging.getLogger("webvtt.editor")
+
+# video_id -> {"job_id", "server", "rel_vtt", "ts"}: the last normalization job started from the editor
+_NORM_JOBS: Dict[str, Dict[str, Any]] = {}
+_NORM_TTL_SEC = 6 * 3600
 
 _VTT_NAME_RE = re.compile(r'^[A-Za-z0-9_\-./]+\.vtt$')
 
@@ -278,3 +287,95 @@ async def webvtt_download(request: Request, video_id: str, rel_vtt: str):
         "Content-Disposition": f'attachment; filename="{os.path.basename(rel_vtt)}"',
     }
     return Response(content=data, headers=headers)
+
+
+# ---------------------------------------------------------------------------
+# Normalization of hand-edited captions (done by ytcms, see submit_normalize_job)
+# ---------------------------------------------------------------------------
+
+@router.post("/manage/video/{video_id}/vtt/normalize")
+async def webvtt_normalize(
+    request: Request,
+    video_id: str,
+    rel_vtt: str = Form(...),
+    content: str = Form(...),
+    csrf_token: Optional[str] = Form(None),
+):
+    """Saves the text from the editor (as "Save" does) and starts the normalization job on it."""
+    from services.ytcms.ytcms_client_srv import submit_normalize_job, get_status as ytcms_get_status
+
+    user = get_current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "error": "login_required"}, status_code=401)
+    storage_rel = await _ensure_owned_storage_rel(request, video_id)
+    if not storage_rel:
+        return JSONResponse({"ok": False, "error": "not_owner"}, status_code=401)
+    if not _is_vtt_file(rel_vtt):
+        return JSONResponse({"ok": False, "error": "invalid_vtt_name"}, status_code=400)
+    if not (content or "").lstrip("\ufeff").lstrip().startswith("WEBVTT"):
+        return JSONResponse({"ok": False, "error": "not_a_webvtt_text"}, status_code=400)
+
+    prev = _NORM_JOBS.get(video_id)
+    if prev and time.time() - float(prev.get("ts", 0)) < _NORM_TTL_SEC and not prev.get("finished"):
+        try:
+            st = await asyncio.to_thread(ytcms_get_status, job_id=prev["job_id"], server_addr=prev["server"])
+            if st.State.Name(st.state).lower() in ("queued", "running"):
+                return JSONResponse({"ok": False, "error": "already_running"}, status_code=409)
+        except Exception:
+            pass
+
+    storage_client: StorageClient = request.app.state.storage
+    rel_path = _safe_join_rel(storage_rel, rel_vtt)
+    await _storage_write_text(storage_client, rel_path, content, encoding="utf-8")
+
+    try:
+        job_id, server = await asyncio.to_thread(
+            submit_normalize_job, video_id=video_id, storage_rel=storage_rel, vtt_rel=rel_path)
+    except Exception as e:
+        log.exception("normalize submit failed: video=%s", video_id)
+        return JSONResponse({"ok": False, "error": f"submit_failed: {str(e)[:200]}"}, status_code=502)
+    _NORM_JOBS[video_id] = {"job_id": job_id, "server": server, "rel_vtt": rel_vtt, "rel_path": rel_path, "ts": time.time()}
+    return {"ok": True, "state": "queued"}
+
+
+@router.get("/manage/video/{video_id}/vtt/normalize/status")
+async def webvtt_normalize_status(request: Request, video_id: str):
+    from services.ytcms.ytcms_client_srv import get_status as ytcms_get_status
+
+    user = get_current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "error": "login_required"}, status_code=401)
+    storage_rel = await _ensure_owned_storage_rel(request, video_id)
+    if not storage_rel:
+        return JSONResponse({"ok": False, "error": "not_owner"}, status_code=401)
+
+    st = _NORM_JOBS.get(video_id)
+    if not st or time.time() - float(st.get("ts", 0)) > _NORM_TTL_SEC:
+        return {"ok": True, "active": False}
+    if st.get("result"):
+        return st["result"]
+    try:
+        js = await asyncio.to_thread(ytcms_get_status, job_id=st["job_id"], server_addr=st["server"])
+        name = js.State.Name(js.state).lower()
+        pct = int(js.percent) if isinstance(getattr(js, "percent", None), (int, float)) else -1
+    except Exception as e:
+        return {"ok": True, "active": True, "state": "unknown", "percent": -1, "message": str(e)[:200]}
+
+    if name in ("failed", "canceled"):
+        st["finished"] = True
+        st["result"] = {"ok": True, "active": True, "state": "failed", "percent": -1,
+                        "message": getattr(js, "message", "") or "job failed"}
+        return st["result"]
+    if name != "done":
+        return {"ok": True, "active": True, "state": "running" if name == "running" else "queued", "percent": pct}
+
+    report: Dict[str, Any] = {}
+    try:
+        stem = st["rel_path"][:-4]
+        raw = await _storage_read_text(request.app.state.storage, f"{stem}.normalize.json")
+        report = (json.loads(raw) or {}).get("normalize") or {}
+    except Exception:
+        report = {}
+    st["finished"] = True
+    st["result"] = {"ok": True, "active": True, "state": "done", "percent": 100, "report": report}
+    return st["result"]
