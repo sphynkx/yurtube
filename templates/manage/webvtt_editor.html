@@ -89,20 +89,13 @@
           <span id="norm-status" style="margin-left:8px;font-size:12px;color:#555;"></span>
         </div>
         <div id="norm-report" style="font-size:12px;color:#555;margin-top:4px;"></div>
-        <details style="margin-top:6px;font-size:12px;color:#555;">
-          <summary style="cursor:pointer;">How to mark text for Normalize</summary>
-          <div style="margin-top:4px;line-height:1.5;">
-            Start the text of a cue with a marker:<br>
-            <code>+ text</code> &ndash; NEW text that Whisper missed. The times of such a cue do not matter, only its place among the other cues:
-            it is put between the previous and the next normal cue, on the speech found in the audio.<br>
-            <code>- text</code> &ndash; the text after the dash is the CORRECT one; the old times of the cue are only a hint.<br>
-            <code>+[2] text</code>, <code>-[2] text</code> &ndash; the same, the speaker is 2. Without a number the speaker of the neighbouring cue is used.<br>
-            A cue without a marker keeps its times; if its text is too long for them, or too long to show, it is split into short cues.
-            Tags like <code>&lt;b&gt;</code>, <code>&lt;i&gt;</code> and <code>&lt;font&gt;</code> are kept, speaker colours too.
-            A real dialogue dash at the very start of a cue should be written as an en dash &ndash;.<br>
-            Translations of these captions are not changed: regenerate them after normalizing.
-          </div>
-        </details>
+        <div style="margin-top:6px;font-size:12px;color:#777;line-height:1.45;">
+          Normalize: put <code>+</code> or <code>-</code> at the end of the line with the times &ndash;
+          <code>00:01:10.000 --> 00:01:12.000 +</code>. <code>+</code>: new text, its times do not matter, only its place
+          between the other cues. <code>-</code>: the text is the correct one, the old times are a hint.
+          <code>+2</code> / <code>-2</code>: speaker 2. Cues without a marker keep their times; too long ones are split.
+          The same markers work at the start of the text as <code>++</code> / <code>--</code>.
+        </div>
       </div>
 
       <div class="vtt-right">
