@@ -77,6 +77,10 @@
             <input type="checkbox" id="vtt-play-chk" checked>
             Play after jump
           </label>
+          <label style="font-size:12px; color:#444;" title="A lone press of Ctrl (without other keys or mouse) starts / stops the player">
+            <input type="checkbox" id="vtt-ctrl-chk" checked>
+            Ctrl = play / pause
+          </label>
         </div>
         <div style="font-size:12px; color:#777; margin-top:4px;">Click a cue time in editor to move the player.</div>
 
@@ -105,7 +109,7 @@
                height:0; transform:translateY(0);
                background:rgba(255,235,59,0.25);
                pointer-events:none; opacity:0; transition:transform 0.08s linear, height 0.08s linear;"></div>
-          <textarea id="vtt-textarea" name="content" form="vtt-form" spellcheck="false">{{ content }}</textarea>
+          <textarea id="vtt-textarea" name="content" form="vtt-form" spellcheck="true" lang="ru">{{ content }}</textarea>
         </div>
       </div>
     </div>
@@ -128,6 +132,7 @@
 
     <script src="/static/js/vtt_editor.js"></script>
     <script src="/static/js/vtt_normalize.js"></script>
+    <script src="/static/js/vtt_playkey.js"></script>
   </main>
 </div>
 {% endblock %}
