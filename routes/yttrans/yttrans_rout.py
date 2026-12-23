@@ -363,7 +363,22 @@ async def _follow_job(storage_client: StorageClient, video_id: str, storage_rel:
             print(f"[YTTRANS] result already fetched (skip) video_id={video_id} job_id={job_id}")
             return
 
-        vid, default_lang, entries, meta = await get_result(job_id, server=job_server)
+        # The engine may be unreachable for a moment (network or power problems on either side): the result waits in
+        # the engine for days, so try several times before giving up.
+        last_err: Optional[Exception] = None
+        got = None
+        for attempt, pause in enumerate((0, 5, 15, 30, 60, 120)):
+            if pause:
+                await asyncio.sleep(pause)
+            try:
+                got = await get_result(job_id, server=job_server)
+                break
+            except Exception as e:
+                last_err = e
+                print(f"[YTTRANS] get_result failed (attempt {attempt + 1}) video_id={video_id} job_id={job_id}: {e}")
+        if got is None:
+            raise last_err if last_err else RuntimeError("get_result failed")
+        vid, default_lang, entries, meta = got
 
         captions_dir = os.path.join(storage_rel, "captions")
         await _touch_dir(storage_client, captions_dir)
@@ -437,6 +452,7 @@ async def _follow_job(storage_client: StorageClient, video_id: str, storage_rel:
 # Background tasks that follow engine jobs (job_id -> task). The task lives in this process: after a restart of the
 # application it is gone, so the progress poll below starts a new one for a job whose result was not fetched yet.
 _followers: Dict[str, "asyncio.Task[None]"] = {}
+_LAST_RETRY: Dict[str, float] = {}
 
 
 def _ensure_follower(storage_client: StorageClient, video_id: str, storage_rel: str, job_id: str, job_server: str,
@@ -796,8 +812,19 @@ async def translations_progress(request: Request, video_id: str = Query(...)) ->
     # The task that fetches the result lives in the application process. If the application was restarted while the engine was
     # working, nobody would fetch the result (and the page would stay at "saved 0/N"): follow the job again.
     try:
-        if (job_server and not meta.get("job_result_fetched") and (meta.get("job_state") or "") != "failed"
-                and (pr.get("state") or "").lower() in ("queued", "running", "done")):
+        failed_save = (meta.get("job_state") or "") == "failed" and str(meta.get("job_message") or "").startswith("result was not saved")
+        pstate = (pr.get("state") or "").lower()
+        # a job that failed only because the result could not be fetched/saved is tried again (not more often than every 30 s)
+        if failed_save:
+            import time as _t
+            now = _t.monotonic()
+            if pstate != "done" or now - _LAST_RETRY.get(job_id, 0.0) < 30.0:
+                failed_save = False
+            else:
+                _LAST_RETRY[job_id] = now
+        if (job_server and not meta.get("job_result_fetched")
+                and ((meta.get("job_state") or "") != "failed" or failed_save)
+                and pstate in ("queued", "running", "done")):
             if _ensure_follower(storage_client, video_id, storage_rel, job_id, job_server):
                 print(f"[YTTRANS] follower restarted video_id={video_id} job_id={job_id} state={pr.get('state')}")
     except Exception as e:
