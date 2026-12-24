@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -131,6 +132,23 @@ async def ask_page(request: Request, v: str = "") -> Any:
 
 # ------------------------------------------------------------------ state / sessions
 
+@router.get("/ask/api/available")
+async def ask_available(request: Request, v: str = "") -> Any:
+    """Fast check for the "Ask" button of the watch page: only the manifest in the storage is read, the ytdesc service
+    is not called (it can be slow or far away). The full state (models, chats) is /ask/api/state."""
+    user, video, err = await _ctx(request, v)
+    if err:
+        return err
+    storage: StorageClient = request.app.state.storage
+    ready = False
+    try:
+        manifest = await ydesc.read_manifest(storage, video["storage_path"])
+        ready = bool(manifest and manifest.get("status") == "ready")
+    except Exception:
+        ready = False
+    return JSONResponse({"ok": True, "video_id": v, "ready": ready}, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/ask/api/state")
 async def ask_state(request: Request, v: str = "") -> Any:
     user, video, err = await _ctx(request, v)
@@ -162,8 +180,9 @@ async def ask_state(request: Request, v: str = "") -> Any:
                 out["models"], out["sessions"], out["service_down"] = local.models(), [], True
             else:
                 try:
-                    out["models"] = claude.filter_models(await ytd.list_models())
-                    out["sessions"] = await ytd.list_sessions(user["user_uid"], v)
+                    models_raw, sessions = await asyncio.gather(ytd.list_models(), ytd.list_sessions(user["user_uid"], v))
+                    out["models"] = claude.filter_models(models_raw)
+                    out["sessions"] = sessions
                 except ytd.YTDescError as e:
                     if not (local.is_unreachable(e) and claude.configured()):       # the service went away just now
                         raise

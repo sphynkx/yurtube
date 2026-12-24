@@ -67,7 +67,7 @@
     if (loaded) return;
     loaded = true;
     var s = document.createElement('script');
-    s.src = '/static/js/ask.js?v=20261204a';
+    s.src = '/static/js/ask.js?v=20261224a';
     document.body.appendChild(s);
   }
 
@@ -88,18 +88,25 @@
 
   btn.addEventListener('click', function () { setOpen(box.hidden); });
 
-  // quiet check: enable the button only if there is something to ask about; any failure leaves the page as it was
+  // quiet check: enable the button only if there is something to ask about; any failure leaves the page as it was.
+  // 1) /available reads only the manifest from the storage -> the button appears at once;
+  // 2) then the full state (models, chats: it calls the ytdesc service, can be slow) is loaded in the background and
+  //    ask.js takes it from window.__askStatePre when the chat is opened.
   try {
-    fetch('/ask/api/state?v=' + encodeURIComponent(vid), { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+    var q = '?v=' + encodeURIComponent(vid);
+    var jf = function (r) {
+      return r.json().catch(function () { return { ok: false, error: 'bad_response', message: 'HTTP ' + r.status }; })
+        .then(function (j) { j._http = r.status; return j; });
+    };
+    var opt = { credentials: 'same-origin', headers: { 'Accept': 'application/json' } };
+    fetch('/ask/api/available' + q, opt)
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (j) {
-        if (!j || !j.ok) return;                       // the button simply stays hidden
-        // the button appears only when the chat is available for this video
-        var ready = !!(j.description && j.description.ready);
-        if (ready) {
-          btn.hidden = false;
-          btn.disabled = false;
-        }
+        if (!j || !j.ok || !j.ready) return;           // the button simply stays hidden
+        btn.hidden = false;
+        btn.disabled = false;
+        window.__askStatePre = { t: Date.now(), p: fetch('/ask/api/state' + q, opt).then(jf) };
+        window.__askStatePre.p.catch(function () {});
       })
       .catch(function () {});
   } catch (e) {}
