@@ -53,12 +53,21 @@
       }
     } catch (e) {}
 
+    var cancelBtn = document.getElementById("btn-norm-cancel");
     var timer = null;
+    function showCancel(on) { if (cancelBtn) { cancelBtn.style.display = on ? "" : "none"; cancelBtn.disabled = false; } }
     function poll() {
       fetch(base + "/status", { credentials: "same-origin" })
         .then(function (r) { return r.json(); })
         .then(function (d) {
-          if (!d || !d.active) { stEl.textContent = ""; btn.disabled = false; return; }
+          if (!d || !d.active) { stEl.textContent = ""; btn.disabled = false; showCancel(false); return; }
+          if (d.state === "canceled") {
+            stEl.style.color = "#555";
+            stEl.textContent = "Canceled. The text you saved is kept as it is.";
+            btn.disabled = false;
+            showCancel(false);
+            return;
+          }
           if (d.state === "done") {
             stEl.style.color = "#0a8a66";
             stEl.textContent = "Done, reloading...";
@@ -70,10 +79,12 @@
             stEl.style.color = "#a00";
             stEl.textContent = "Failed: " + (d.message || "");
             btn.disabled = false;
+            showCancel(false);
             return;
           }
+          showCancel(d.state !== "canceling");
           stEl.style.color = "#0070cc";
-          stEl.textContent = "Normalizing: " + d.state + (d.percent >= 0 ? " (" + d.percent + "%)" : "");
+          stEl.textContent = (d.state === "canceling" ? "Canceling" : "Normalizing: " + d.state) + (d.percent >= 0 ? " (" + d.percent + "%)" : "");
           timer = setTimeout(poll, 2000);
         })
         .catch(function () { timer = setTimeout(poll, 4000); });
@@ -106,6 +117,33 @@
           btn.disabled = false;
         });
     });
+
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", function () {
+        if (!confirm("Cancel the normalization? The text that was saved before it started stays as it is.")) return;
+        cancelBtn.disabled = true;
+        var fd = new FormData();
+        if (csrfInput) fd.append("csrf_token", csrfInput.value);
+        fetch(base + "/cancel", { method: "POST", body: fd, credentials: "same-origin" })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (!d || !d.ok) {
+              stEl.style.color = "#a00";
+              stEl.textContent = "Cancel failed: " + ((d && d.error) || "unknown");
+              cancelBtn.disabled = false;
+              return;
+            }
+            if (d.state === "idle") { stEl.textContent = ""; btn.disabled = false; showCancel(false); return; }
+            if (timer) clearTimeout(timer);
+            poll();
+          })
+          .catch(function (e) {
+            stEl.style.color = "#a00";
+            stEl.textContent = "Cancel failed: " + e;
+            cancelBtn.disabled = false;
+          });
+      });
+    }
 
     // a job started earlier (page was reopened while it was running)
     fetch(base + "/status", { credentials: "same-origin" }).then(function (r) { return r.json(); }).then(function (d) {

@@ -1,7 +1,7 @@
 """
 Subtitles jobs of a video: find the one that is still going and remember the one just started.
 
-ytcms cannot cancel a job and every job of a video writes the same captions.vtt, so a second job for a video that
+every job of a video writes the same captions.vtt, so a second job for a video that
 already has a queued/running one only wastes the queue (and can overwrite captions that were corrected by hand).
 The job id lives in videos.captions_meta (the DB), so it survives a restart of the application.
 """

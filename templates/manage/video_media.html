@@ -150,6 +150,7 @@ NOTE: Captions generation may take a long time.
           {{ caption_fields(last_opts.lang or assets.captions_lang or 'auto') }}
           <div class="cap-actions">
             <button id="btn-generate-captions" type="submit">Regenerate captions</button>
+            <button id="btn-cancel-captions" type="button" style="display:none;" title="Cancel the generation. Captions that exist now stay as they are">Cancel</button>
             <span id="captions-status" data-video-id="{{ video_id }}" style="font-size:12px;color:#555;"></span>
           </div>
         </form>
@@ -166,6 +167,7 @@ NOTE: Captions generation may take a long time.
           {% endif %}
           <div class="cap-actions">
             <button id="btn-diarize-captions" type="submit" {{ '' if active_cms_server["diarization"] else 'disabled' }} title="Colour the lines of the existing captions by speaker. The text (including your manual edits) is not changed; the original file is kept as *.orig.vtt">Add speaker colours to existing captions</button>
+            <button id="btn-cancel-diarize" type="button" style="display:none;" title="Cancel the colouring. The captions stay as they are">Cancel</button>
             <span id="diarize-status" data-video-id="{{ video_id }}" style="font-size:12px;color:#555;"></span>
           </div>
         </form>
@@ -180,6 +182,7 @@ NOTE: Captions generation may take a long time.
           {{ caption_fields(last_opts.lang or 'auto') }}
           <div class="cap-actions">
             <button id="btn-generate-captions" type="submit">Generate captions</button>
+            <button id="btn-cancel-captions" type="button" style="display:none;" title="Cancel the generation. Captions that exist now stay as they are">Cancel</button>
             <span id="captions-status" data-video-id="{{ video_id }}" style="font-size:12px;color:#555;"></span>
           </div>
         </form>
@@ -194,6 +197,7 @@ NOTE: Captions generation may take a long time.
 <script src="/static/js/sprite_preview.js"></script>
 <script src="/static/js/video_media.js?v={{ request.app.state.static_version }}"></script>
 <script src="/static/js/captions_status.js"></script>
+<script src="/static/js/captions_cancel.js"></script>
 <script>
 (function () {
   var el = document.getElementById("diarize-status");
@@ -210,7 +214,10 @@ NOTE: Captions generation may take a long time.
           el.textContent = d.diarized ? ("Speaker colours added (" + d.speakers + " speakers)" + (d.copied > 0 ? ", copied to " + d.copied + " translation(s)" : "")) : (d.message || "no speakers found");
           return;
         }
-        if (d.state === "failed") { el.style.color = "#a00"; el.textContent = "Speaker colours failed: " + (d.message || ""); return; }
+        if (d.state === "failed") {
+          if (d.message === "canceled") { el.style.color = "#555"; el.textContent = "Speaker colours: canceled"; return; }
+          el.style.color = "#a00"; el.textContent = "Speaker colours failed: " + (d.message || ""); return;
+        }
         el.style.color = "#0070cc";
         el.textContent = "Speaker colours: " + d.state + (d.percent >= 0 ? " (" + d.percent + "%)" : "");
         timer = setTimeout(tick, 4000);

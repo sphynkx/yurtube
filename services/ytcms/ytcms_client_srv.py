@@ -391,6 +391,29 @@ def get_result(*, job_id: str, server_addr: str, timeout: float = YTCMS_RESULT_T
             pass
 
 
+def cancel_job(*, job_id: str, server_addr: str, timeout: float = 15.0) -> Tuple[bool, str]:
+    """
+    Cancels a job on the ytcms server: queued -> removed from the queue, running -> stops at the next check.
+    Returns (ok, state): state is CANCELED / PROCESSING (stopping) / the state of a job that cannot be canceled.
+    An older ytcms without CancelJob raises RuntimeError.
+    """
+    md = _auth_md()
+    channel = open_channel(server_addr)
+    stub = ytcms_pb2_grpc.CaptionsServiceStub(channel)
+    try:
+        rep = stub.CancelJob(ytcms_pb2.CancelJobRequest(job_id=job_id), metadata=md, timeout=timeout)
+        return bool(rep.ok), str(rep.state or "")
+    except grpc.RpcError as e:
+        if e.code() == grpc.StatusCode.UNIMPLEMENTED:
+            raise RuntimeError("this ytcms server does not support cancel: update it")
+        raise
+    finally:
+        try:
+            channel.close()
+        except Exception:
+            pass
+
+
 def delete_captions(*, storage_rel: str, server_addr: Optional[str] = None, timeout: float = 30.0) -> None:
     addr = server_addr or pick_ytcms_server_addr()
     md = _auth_md()

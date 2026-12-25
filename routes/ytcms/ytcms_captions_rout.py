@@ -25,6 +25,7 @@ from services.ytcms.ytcms_client_srv import (
     get_status as ytcms_get_status,
     get_result as ytcms_get_result,
     delete_captions as ytcms_delete_captions,
+    cancel_job as ytcms_cancel_job,
 )
 from services.ytcms.ytcms_proto import ytcms_pb2
 
@@ -289,7 +290,9 @@ async def captions_status(video_id: str = Query(...)):
 
                 ui_status = "fail"
                 pct = -1
-            elif st_name in ("failed", "canceled"):
+            elif st_name == "canceled":
+                ui_status = "canceled"
+            elif st_name == "failed":
                 ui_status = "fail"
             else:
                 ui_status = "wait"
@@ -396,6 +399,67 @@ async def captions_retry(
     return RedirectResponse(url=f"/manage/video/{video_id}/media", status_code=303)
 
 
+@router.post("/internal/ytcms/captions/cancel")
+async def captions_cancel(
+    request: Request,
+    video_id: str = Form(...),
+    kind: str = Form("captions"),
+    csrf_token: Optional[str] = Form(None),
+):
+    """
+    Cancels the job that is going now: kind=captions (generation / retry) or kind=label (speaker colouring).
+    Nothing is deleted: captions that existed before stay as they are, a canceled job writes nothing.
+    """
+    user = get_current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "error": "login_required"}, status_code=401)
+
+    conn = await get_conn()
+    try:
+        owned = await get_owned_video(conn, video_id, user["user_uid"])
+        if not owned:
+            return JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+        job = None
+        if kind == "label":
+            st = _LABEL_JOBS.get(video_id)
+            if st and st.get("job_id") and not st.get("result"):
+                job = (st["job_id"], st["job_server"])
+            else:
+                row = await get_video_captions_status(conn, video_id)
+                meta = (row or {}).get("captions_meta") or {}
+                if isinstance(meta, dict) and meta.get("label_job_id") and meta.get("label_job_server") \
+                        and meta.get("label_stored_job") != meta.get("label_job_id"):
+                    job = (str(meta["label_job_id"]), str(meta["label_job_server"]))
+        else:
+            job = await find_active_job(conn, video_id)
+            if job is None:
+                js = _get_job_state(video_id) or {}
+                if js.get("job_id") and js.get("job_server") and js.get("status") in ("start", "wait", "process"):
+                    job = (js["job_id"], js["job_server"])
+    finally:
+        await release_conn(conn)
+
+    if job is None:
+        if kind != "label":
+            _clear_job_state(video_id)
+        return {"ok": True, "state": "idle"}
+
+    try:
+        ok, state = await asyncio.to_thread(ytcms_cancel_job, job_id=job[0], server_addr=job[1])
+    except Exception as e:
+        log.exception("cancel failed: video=%s kind=%s", video_id, kind)
+        return JSONResponse({"ok": False, "error": f"cancel_failed: {str(e)[:200]}"}, status_code=502)
+
+    if kind == "label":
+        st = _LABEL_JOBS.get(video_id)
+        if st and st.get("job_id") == job[0] and (ok or state in ("DONE", "ERROR", "CANCELED", "NOT_FOUND")):
+            st["result"] = {"ok": True, "active": True, "state": "failed", "percent": -1, "message": "canceled"}
+    elif ok:
+        _set_job_state(video_id, status="canceled" if state == "CANCELED" else "process", percent=-1,
+                       job_id=job[0], job_server=job[1])
+    return {"ok": True, "state": "canceling" if state == "PROCESSING" else ("canceled" if ok else "idle")}
+
+
 @router.post("/internal/ytcms/captions/delete")
 async def captions_delete(
     request: Request,
@@ -453,7 +517,7 @@ async def _label_step(video_id: str, st: Dict[str, Any], storage_client: Any) ->
 
     if name in ("failed", "canceled"):
         st["result"] = {"ok": True, "active": True, "state": "failed", "percent": -1,
-                        "message": getattr(js, "message", "") or "job failed"}
+                        "message": "canceled" if name == "canceled" else (getattr(js, "message", "") or "job failed")}
         return st["result"]
 
     if name != "done":

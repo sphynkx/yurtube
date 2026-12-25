@@ -23,6 +23,8 @@
         label = "done";        color = "#0a8a66"; break;
       case "fail":
         label = "error";       color = "#a00";    break;
+      case "canceled":
+        label = "canceled";    color = "#888";    break;
       case "idle":
         label = "idle";        color = "#888";    break;
       default:

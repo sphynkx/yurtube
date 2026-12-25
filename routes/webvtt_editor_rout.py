@@ -338,6 +338,35 @@ async def webvtt_normalize(
     return {"ok": True, "state": "queued"}
 
 
+@router.post("/manage/video/{video_id}/vtt/normalize/cancel")
+async def webvtt_normalize_cancel(request: Request, video_id: str, csrf_token: Optional[str] = Form(None)):
+    """Cancels the running / queued normalization. The text that was saved by "Normalize" stays as it is."""
+    from services.ytcms.ytcms_client_srv import cancel_job
+
+    user = get_current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "error": "login_required"}, status_code=401)
+    storage_rel = await _ensure_owned_storage_rel(request, video_id)
+    if not storage_rel:
+        return JSONResponse({"ok": False, "error": "not_owner"}, status_code=401)
+
+    st = _NORM_JOBS.get(video_id)
+    if not st or st.get("finished") or time.time() - float(st.get("ts", 0)) > _NORM_TTL_SEC:
+        _NORM_JOBS.pop(video_id, None)
+        return {"ok": True, "state": "idle"}          # nothing is running: the page is just unlocked
+    try:
+        ok, state = await asyncio.to_thread(cancel_job, job_id=st["job_id"], server_addr=st["server"])
+    except Exception as e:
+        log.exception("normalize cancel failed: video=%s", video_id)
+        return JSONResponse({"ok": False, "error": f"cancel_failed: {str(e)[:200]}"}, status_code=502)
+    if not ok and state in ("DONE", "ERROR", "CANCELED", "NOT_FOUND"):
+        _NORM_JOBS.pop(video_id, None)               # it has ended (or is gone) already: free the editor
+        return {"ok": True, "state": "idle"}
+    if ok:
+        st["canceled"] = True                        # the status shows "canceled" as soon as the server says so
+    return {"ok": True, "state": "canceling" if state == "PROCESSING" else "canceled"}
+
+
 @router.get("/manage/video/{video_id}/vtt/normalize/status")
 async def webvtt_normalize_status(request: Request, video_id: str):
     from services.ytcms.ytcms_client_srv import get_status as ytcms_get_status
@@ -361,13 +390,20 @@ async def webvtt_normalize_status(request: Request, video_id: str):
     except Exception as e:
         return {"ok": True, "active": True, "state": "unknown", "percent": -1, "message": str(e)[:200]}
 
-    if name in ("failed", "canceled"):
+    if name == "canceled":
+        st["finished"] = True
+        _NORM_JOBS.pop(video_id, None)
+        return {"ok": True, "active": True, "state": "canceled", "percent": -1}
+    if name == "failed":
         st["finished"] = True
         st["result"] = {"ok": True, "active": True, "state": "failed", "percent": -1,
                         "message": getattr(js, "message", "") or "job failed"}
         return st["result"]
     if name != "done":
-        return {"ok": True, "active": True, "state": "running" if name == "running" else "queued", "percent": pct}
+        state = "running" if name == "running" else "queued"
+        if st.get("canceled"):
+            state = "canceling"
+        return {"ok": True, "active": True, "state": state, "percent": pct}
 
     report: Dict[str, Any] = {}
     try:
