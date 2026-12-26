@@ -48,6 +48,20 @@
         more.textContent = "... and " + (list.length - 60) + " more";
         repEl.appendChild(more);
       }
+      var rej = rep.rejected || [];
+      if (rej.length) {
+        var rh = document.createElement("div");
+        rh.style.marginTop = "6px";
+        rh.textContent = "Rejected by the model check (" + (rep.rejected_by_model || rej.length) + "):";
+        repEl.appendChild(rh);
+        for (var k = 0; k < rej.length && k < 40; k++) {
+          var r = rej[k];
+          var rr = document.createElement("div");
+          rr.style.color = "#999";
+          rr.textContent = mmss(r.t) + "  " + r.from + "  \u2192  " + r.to + "   (" + r.term + ", " + r.score + ")";
+          repEl.appendChild(rr);
+        }
+      }
       if (n > 0) {
         var tip = document.createElement("div");
         tip.style.marginTop = "4px";
