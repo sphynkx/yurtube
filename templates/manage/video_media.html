@@ -12,6 +12,9 @@
               <option value="" {{ '' if last_opts.asr_profile == 'hard' else 'selected' }}>Standard</option>
               <option value="hard" {{ 'selected' if last_opts.asr_profile == 'hard' else '' }}>Poor audio</option>
             </select></div>
+          <div class="cap-row"><label title="After the recognition similar-sounding words are replaced by the right terms from the glossary of the ytcms server (names, ancient devices, archaeological terms ...). You can do the same later with the button in the captions editor">Correct terms</label>
+            <span><input type="hidden" name="glossary_form" value="1">
+            <input type="checkbox" name="glossary" value="1" {{ 'checked' if last_opts.glossary else '' }}> <span class="cap-hint">by the glossary</span></span></div>
           <div class="cap-row"><label title="Colour caption lines by speaker (needs diarization enabled on the ytcms server)">Speaker colours</label>
             <span><input type="hidden" name="diarize_form" value="1">
             <input type="checkbox" name="diarize" value="1" {{ 'checked' if (last_opts.diarize if last_opts.diarize is defined else diarize_default) else '' }} {{ '' if active_cms_server["diarization"] else 'disabled' }}>{{ '' if active_cms_server["diarization"] else ' (not available on server)' }}</span></div>

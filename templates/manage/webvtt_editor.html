@@ -90,9 +90,14 @@
           <a href="/manage/video/{{ video_id }}/media" style="margin-left:10px;">Cancel</a>
           <button type="button" id="btn-normalize" style="margin-left:16px;" data-video-id="{{ video_id }}" data-rel-vtt="{{ rel_vtt }}"
                   title="Saves the text and then: places the cues marked + / - on the audio, splits long cues into short ones, removes overlaps. The text as it was before is kept as *.prenorm.vtt">Normalize</button>
-          <button type="button" id="btn-norm-cancel" style="display:none;margin-left:8px;" title="Cancel the normalization. The saved text stays as it is">Cancel</button>
+          <button type="button" id="btn-norm-cancel" style="display:none;margin-left:8px;" title="Stop the normalization. The saved text stays as it is">Stop</button>
           <span id="norm-status" style="margin-left:8px;font-size:12px;color:#555;"></span>
+          <button type="button" id="btn-glossary" style="margin-left:16px;" data-video-id="{{ video_id }}" data-rel-vtt="{{ rel_vtt }}"
+                  title="Saves the text and then replaces similar-sounding words by the right terms from the glossary of the ytcms server (names, ancient devices, archaeological terms ...). Timing is not changed. The text as it was before is kept as *.preglos.vtt">Correct terms</button>
+          <button type="button" id="btn-glos-stop" style="display:none;margin-left:8px;" title="Stop the correction. The saved text stays as it is">Stop</button>
+          <span id="glos-status" style="margin-left:8px;font-size:12px;color:#555;"></span>
         </div>
+        <div id="glos-report" style="font-size:12px;color:#555;margin-top:4px;"></div>
         <div id="norm-report" style="font-size:12px;color:#555;margin-top:4px;"></div>
         <div style="margin-top:6px;font-size:12px;color:#777;line-height:1.45;">
           Normalize: put <code>+</code> or <code>-</code> at the end of the line with the times &ndash;
@@ -133,6 +138,7 @@
 
     <script src="/static/js/vtt_editor.js"></script>
     <script src="/static/js/vtt_normalize.js"></script>
+    <script src="/static/js/vtt_glossary.js"></script>
     <script src="/static/js/vtt_playkey.js"></script>
   </main>
 </div>

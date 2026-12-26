@@ -166,6 +166,8 @@ def submit_storage_job(
     num_speakers: Optional[int] = None,
     diarize_model: Optional[str] = None,
     asr_profile: Optional[str] = None,
+    glossary: Optional[bool] = None,
+    glossary_title: Optional[str] = None,
 ) -> Tuple[str, str]:
     addr = pick_ytcms_server_addr()
     lang2 = (lang or YTCMS_DEFAULT_LANG).strip() or "auto"
@@ -184,6 +186,10 @@ def submit_storage_job(
         # another recognition profile must not be swallowed by an earlier job for the same video
         idem = f"{idem}:asr=hard"
 
+    want_glossary = bool(glossary)
+    if want_glossary and not idempotency_key:
+        idem = f"{idem}:gl=1"
+
     # Speaker diarization is requested through the "options" Struct of SubmitJobRequest.
     # None -> project default (YTCMS_DIARIZE_DEFAULT). A service without diarization simply ignores it.
     want_diarize = YTCMS_DIARIZE_DEFAULT if diarize is None else bool(diarize)
@@ -194,6 +200,12 @@ def submit_storage_job(
             options.update({"num_speakers": int(num_speakers)})
         if diarize_model:
             options.update({"diarize_model": str(diarize_model)})
+
+    if want_glossary:
+        # terms of the glossary of the ytcms server are put in place of similar-sounding words (the last step)
+        options.update({"glossary": True})
+        if glossary_title:
+            options.update({"glossary_title": str(glossary_title)[:300]})
 
     if hard:
         # poor audio: no text carry-over between windows, temperature retries, audio clean-up, second pass over
@@ -340,6 +352,69 @@ def submit_normalize_job(
         req = ytcms_pb2.SubmitJobRequest(
             video_id=video_id,
             idempotency_key=f"yurtube:{video_id}:normalize:{vtt_rel_n}:{int(time.time())}",
+            lang="auto",
+            task="transcribe",
+            source=ytcms_pb2.SourceRef(
+                storage=storage_ref,
+                rel_path=f"{storage_rel_n}/original.webm",
+                mime="video/webm",
+                filename="original.webm",
+            ),
+            output=ytcms_pb2.OutputRef(storage=storage_ref, base_rel_dir=os.path.dirname(vtt_rel_n)),
+            options=options,
+        )
+        ack = stub.SubmitJob(req, metadata=_auth_md(), timeout=submit_timeout)
+        if not ack.accepted:
+            raise RuntimeError(f"Submit rejected: {ack.message}")
+        if not ack.job_id:
+            raise RuntimeError("Submit returned empty job_id")
+        return ack.job_id, addr
+    finally:
+        try:
+            channel.close()
+        except Exception:
+            pass
+
+
+def submit_glossary_job(
+    *,
+    video_id: str,
+    storage_rel: str,
+    vtt_rel: str,
+    title: str = "",
+    submit_timeout: float = YTCMS_SUBMIT_TIMEOUT,
+) -> Tuple[str, str]:
+    """
+    Corrects the terms of the captions by the glossary of the ytcms server (text only, no audio). The file is
+    rewritten in place; the version before the run is kept as "<name>.preglos.vtt". An old ytcms without the glossary
+    rejects the job ("unknown diarize_mode"), a server with an empty glossary too.
+    """
+    addr = pick_ytcms_server_addr()
+
+    storage_rel_n = (storage_rel or "").replace("\\", "/").strip().lstrip("/")
+    vtt_rel_n = (vtt_rel or "").replace("\\", "/").strip().lstrip("/")
+    if not vtt_rel_n.lower().endswith(".vtt"):
+        raise ValueError("captions path must end with .vtt")
+    stem = vtt_rel_n[:-4]
+
+    options = struct_pb2.Struct()
+    options.update({
+        "diarize_mode": "glossary",
+        "label_vtt_rel_path": vtt_rel_n,
+        "label_out_rel_path": vtt_rel_n,
+        "allow_overwrite": True,
+        "backup_rel_path": f"{stem}.preglos.vtt",
+    })
+    if title:
+        options.update({"glossary_title": str(title)[:300]})
+
+    storage_ref = _job_storage_ref(addr)
+    channel = open_channel(addr)
+    stub = ytcms_pb2_grpc.CaptionsServiceStub(channel)
+    try:
+        req = ytcms_pb2.SubmitJobRequest(
+            video_id=video_id,
+            idempotency_key=f"yurtube:{video_id}:glossary:{vtt_rel_n}:{int(time.time())}",
             lang="auto",
             task="transcribe",
             source=ytcms_pb2.SourceRef(

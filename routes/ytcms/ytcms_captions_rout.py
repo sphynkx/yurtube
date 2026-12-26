@@ -106,8 +106,21 @@ def _want_diarize(diarize: Optional[str], diarize_form: Optional[str]) -> bool:
     return bool(YTCMS_DIARIZE_DEFAULT)
 
 
+def _want_glossary(glossary: Optional[str], glossary_form: Optional[str]) -> bool:
+    """Checkbox "Correct terms" of the form (off by default; the hidden marker tells "the form was sent")."""
+    return bool(glossary_form) and str(glossary or "").strip().lower() in ("1", "true", "on", "yes")
+
+
+async def _video_title(conn: Any, video_id: str) -> str:
+    try:
+        return str(await conn.fetchval("SELECT title FROM videos WHERE video_id = $1", video_id) or "")
+    except Exception:
+        return ""
+
+
 def _form_opts(lang: str, diarize: Optional[str], diarize_form: Optional[str], num_speakers: Optional[str], diarize_model: Optional[str],
-               asr_profile: Optional[str] = None) -> Dict[str, Any]:
+               asr_profile: Optional[str] = None, glossary: Optional[str] = None,
+               glossary_form: Optional[str] = None) -> Dict[str, Any]:
     """What was chosen in the form (kept in the DB and put back into the form next time)."""
     return {
         "lang": (lang or "auto").strip() or "auto",
@@ -115,6 +128,7 @@ def _form_opts(lang: str, diarize: Optional[str], diarize_form: Optional[str], n
         "num_speakers": _parse_num_speakers(num_speakers),
         "diarize_model": _parse_diarize_model(diarize_model),
         "asr_profile": _parse_asr_profile(asr_profile),
+        "glossary": _want_glossary(glossary, glossary_form),
     }
 
 
@@ -135,6 +149,8 @@ async def captions_process(
     num_speakers: Optional[str] = Form(None),
     diarize_model: Optional[str] = Form(None),
     asr_profile: Optional[str] = Form(None),
+    glossary: Optional[str] = Form(None),
+    glossary_form: Optional[str] = Form(None),
     csrf_token: Optional[str] = Form(None),
 ) -> Any:
     user = get_current_user(request)
@@ -153,6 +169,7 @@ async def captions_process(
 
         # a job of this video is still going (ytcms cannot cancel it, a second one would only wait behind it
         # and then overwrite the same captions): show that one instead of starting another
+        title = await _video_title(conn, video_id) if _want_glossary(glossary, glossary_form) else ""
         active = await find_active_job(conn, video_id)
         if active is None:
             await reset_video_captions(conn, video_id)
@@ -175,9 +192,12 @@ async def captions_process(
             num_speakers=_parse_num_speakers(num_speakers),
             diarize_model=_parse_diarize_model(diarize_model),
             asr_profile=_parse_asr_profile(asr_profile),
+            glossary=_want_glossary(glossary, glossary_form),
+            glossary_title=title,
         )
         await remember_job(video_id, job_id, job_server, lang,
-                           opts=_form_opts(lang, diarize, diarize_form, num_speakers, diarize_model, asr_profile))
+                           opts=_form_opts(lang, diarize, diarize_form, num_speakers, diarize_model, asr_profile,
+                                      glossary, glossary_form))
         _set_job_state(video_id, status="wait", percent=-1, job_id=job_id, job_server=job_server)
     except Exception as e:
         print(f"[YTCMS] submit failed video_id={video_id}: {e}")
@@ -350,6 +370,8 @@ async def captions_retry(
     num_speakers: Optional[str] = Form(None),
     diarize_model: Optional[str] = Form(None),
     asr_profile: Optional[str] = Form(None),
+    glossary: Optional[str] = Form(None),
+    glossary_form: Optional[str] = Form(None),
     csrf_token: Optional[str] = Form(None),
 ):
     user = get_current_user(request)
@@ -366,6 +388,7 @@ async def captions_retry(
         if not storage_rel:
             raise HTTPException(status_code=404, detail="storage_missing")
 
+        title = await _video_title(conn, video_id) if _want_glossary(glossary, glossary_form) else ""
         active = await find_active_job(conn, video_id)      # see captions_process
         if active is None:
             await reset_video_captions(conn, video_id)
@@ -388,9 +411,12 @@ async def captions_retry(
             num_speakers=_parse_num_speakers(num_speakers),
             diarize_model=_parse_diarize_model(diarize_model),
             asr_profile=_parse_asr_profile(asr_profile),
+            glossary=_want_glossary(glossary, glossary_form),
+            glossary_title=title,
         )
         await remember_job(video_id, job_id, job_server, lang,
-                           opts=_form_opts(lang, diarize, diarize_form, num_speakers, diarize_model, asr_profile))
+                           opts=_form_opts(lang, diarize, diarize_form, num_speakers, diarize_model, asr_profile,
+                                      glossary, glossary_form))
         _set_job_state(video_id, status="wait", percent=-1, job_id=job_id, job_server=job_server)
     except Exception as e:
         print(f"[YTCMS] retry submit failed video_id={video_id}: {e}")

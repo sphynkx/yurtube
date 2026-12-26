@@ -26,6 +26,23 @@ log = logging.getLogger("webvtt.editor")
 _NORM_JOBS: Dict[str, Dict[str, Any]] = {}
 _NORM_TTL_SEC = 6 * 3600
 
+# the same for "Correct terms" (glossary correction by ytcms)
+_GLOS_JOBS: Dict[str, Dict[str, Any]] = {}
+
+
+async def _job_is_running(jobs: Dict[str, Dict[str, Any]], video_id: str) -> bool:
+    """Is there a queued / running ytcms job of the given kind for the video (asked on the server)."""
+    from services.ytcms.ytcms_client_srv import get_status as ytcms_get_status
+
+    prev = jobs.get(video_id)
+    if not prev or prev.get("finished") or time.time() - float(prev.get("ts", 0)) >= _NORM_TTL_SEC:
+        return False
+    try:
+        st = await asyncio.to_thread(ytcms_get_status, job_id=prev["job_id"], server_addr=prev["server"])
+        return st.State.Name(st.state).lower() in ("queued", "running")
+    except Exception:
+        return False
+
 _VTT_NAME_RE = re.compile(r'^[A-Za-z0-9_\-./]+\.vtt$')
 
 
@@ -315,6 +332,9 @@ async def webvtt_normalize(
     if not (content or "").lstrip("\ufeff").lstrip().startswith("WEBVTT"):
         return JSONResponse({"ok": False, "error": "not_a_webvtt_text"}, status_code=400)
 
+    if await _job_is_running(_GLOS_JOBS, video_id):
+        return JSONResponse({"ok": False, "error": "glossary_job_running"}, status_code=409)
+
     prev = _NORM_JOBS.get(video_id)
     if prev and time.time() - float(prev.get("ts", 0)) < _NORM_TTL_SEC and not prev.get("finished"):
         try:
@@ -410,6 +430,138 @@ async def webvtt_normalize_status(request: Request, video_id: str):
         stem = st["rel_path"][:-4]
         raw = await _storage_read_text(request.app.state.storage, f"{stem}.normalize.json")
         report = (json.loads(raw) or {}).get("normalize") or {}
+    except Exception:
+        report = {}
+    st["finished"] = True
+    st["result"] = {"ok": True, "active": True, "state": "done", "percent": 100, "report": report}
+    return st["result"]
+
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# "Correct terms": the glossary of the ytcms server (text only)
+# ---------------------------------------------------------------------------------------------------------------------
+@router.post("/manage/video/{video_id}/vtt/glossary")
+async def webvtt_glossary(
+    request: Request,
+    video_id: str,
+    rel_vtt: str = Form(...),
+    content: str = Form(...),
+    csrf_token: Optional[str] = Form(None),
+):
+    """Saves the text from the editor (as "Save" does) and starts the glossary correction on it."""
+    from services.ytcms.ytcms_client_srv import submit_glossary_job
+
+    user = get_current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "error": "login_required"}, status_code=401)
+    storage_rel = await _ensure_owned_storage_rel(request, video_id)
+    if not storage_rel:
+        return JSONResponse({"ok": False, "error": "not_owner"}, status_code=401)
+    if not _is_vtt_file(rel_vtt):
+        return JSONResponse({"ok": False, "error": "invalid_vtt_name"}, status_code=400)
+    if not (content or "").lstrip("\ufeff").lstrip().startswith("WEBVTT"):
+        return JSONResponse({"ok": False, "error": "not_a_webvtt_text"}, status_code=400)
+
+    if await _job_is_running(_GLOS_JOBS, video_id):
+        return JSONResponse({"ok": False, "error": "already_running"}, status_code=409)
+    if await _job_is_running(_NORM_JOBS, video_id):
+        return JSONResponse({"ok": False, "error": "normalize_job_running"}, status_code=409)
+
+    title = ""
+    conn = await get_conn()
+    try:
+        title = str(await conn.fetchval("SELECT title FROM videos WHERE video_id = $1", video_id) or "")
+    except Exception:
+        title = ""
+    finally:
+        await release_conn(conn)
+
+    storage_client: StorageClient = request.app.state.storage
+    rel_path = _safe_join_rel(storage_rel, rel_vtt)
+    await _storage_write_text(storage_client, rel_path, content, encoding="utf-8")
+
+    try:
+        job_id, server = await asyncio.to_thread(
+            submit_glossary_job, video_id=video_id, storage_rel=storage_rel, vtt_rel=rel_path, title=title)
+    except Exception as e:
+        log.exception("glossary submit failed: video=%s", video_id)
+        return JSONResponse({"ok": False, "error": f"submit_failed: {str(e)[:200]}"}, status_code=502)
+    _GLOS_JOBS[video_id] = {"job_id": job_id, "server": server, "rel_vtt": rel_vtt, "rel_path": rel_path, "ts": time.time()}
+    return {"ok": True, "state": "queued"}
+
+
+@router.post("/manage/video/{video_id}/vtt/glossary/cancel")
+async def webvtt_glossary_cancel(request: Request, video_id: str, csrf_token: Optional[str] = Form(None)):
+    from services.ytcms.ytcms_client_srv import cancel_job
+
+    user = get_current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "error": "login_required"}, status_code=401)
+    storage_rel = await _ensure_owned_storage_rel(request, video_id)
+    if not storage_rel:
+        return JSONResponse({"ok": False, "error": "not_owner"}, status_code=401)
+
+    st = _GLOS_JOBS.get(video_id)
+    if not st or st.get("finished") or time.time() - float(st.get("ts", 0)) > _NORM_TTL_SEC:
+        _GLOS_JOBS.pop(video_id, None)
+        return {"ok": True, "state": "idle"}
+    try:
+        ok, state = await asyncio.to_thread(cancel_job, job_id=st["job_id"], server_addr=st["server"])
+    except Exception as e:
+        log.exception("glossary cancel failed: video=%s", video_id)
+        return JSONResponse({"ok": False, "error": f"cancel_failed: {str(e)[:200]}"}, status_code=502)
+    if not ok and state in ("DONE", "ERROR", "CANCELED", "NOT_FOUND"):
+        _GLOS_JOBS.pop(video_id, None)
+        return {"ok": True, "state": "idle"}
+    if ok:
+        st["canceled"] = True
+    return {"ok": True, "state": "canceling" if state == "PROCESSING" else "canceled"}
+
+
+@router.get("/manage/video/{video_id}/vtt/glossary/status")
+async def webvtt_glossary_status(request: Request, video_id: str):
+    from services.ytcms.ytcms_client_srv import get_status as ytcms_get_status
+
+    user = get_current_user(request)
+    if not user:
+        return JSONResponse({"ok": False, "error": "login_required"}, status_code=401)
+    storage_rel = await _ensure_owned_storage_rel(request, video_id)
+    if not storage_rel:
+        return JSONResponse({"ok": False, "error": "not_owner"}, status_code=401)
+
+    st = _GLOS_JOBS.get(video_id)
+    if not st or time.time() - float(st.get("ts", 0)) > _NORM_TTL_SEC:
+        return {"ok": True, "active": False}
+    if st.get("result"):
+        return st["result"]
+    try:
+        js = await asyncio.to_thread(ytcms_get_status, job_id=st["job_id"], server_addr=st["server"])
+        name = js.State.Name(js.state).lower()
+        pct = int(js.percent) if isinstance(getattr(js, "percent", None), (int, float)) else -1
+    except Exception as e:
+        return {"ok": True, "active": True, "state": "unknown", "percent": -1, "message": str(e)[:200]}
+
+    if name == "canceled":
+        st["finished"] = True
+        _GLOS_JOBS.pop(video_id, None)
+        return {"ok": True, "active": True, "state": "canceled", "percent": -1}
+    if name == "failed":
+        st["finished"] = True
+        st["result"] = {"ok": True, "active": True, "state": "failed", "percent": -1,
+                        "message": getattr(js, "message", "") or "job failed"}
+        return st["result"]
+    if name != "done":
+        state = "running" if name == "running" else "queued"
+        if st.get("canceled"):
+            state = "canceling"
+        return {"ok": True, "active": True, "state": state, "percent": pct}
+
+    report: Dict[str, Any] = {}
+    try:
+        stem = st["rel_path"][:-4]
+        raw = await _storage_read_text(request.app.state.storage, f"{stem}.glossary.json")
+        report = (json.loads(raw) or {}).get("glossary") or {}
     except Exception:
         report = {}
     st["finished"] = True
