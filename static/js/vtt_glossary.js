@@ -31,7 +31,10 @@
       repEl.textContent = "";
       var head = document.createElement("div");
       var n = rep.changes_total || 0;
+      var extra = (rep.case_fixes || 0) + (rep.space_fixes || 0);
       head.textContent = "Terms: " + n + " replacement(s)"
+        + (rep.case_fixes ? ", " + rep.case_fixes + " letter case" : "")
+        + (rep.space_fixes ? ", " + rep.space_fixes + " spaces before hyphen" : "")
         + (rep.rejected_by_model ? ", " + rep.rejected_by_model + " rejected by the model check" : "")
         + (rep.active_topics && rep.active_topics.length ? ". Topics in use: " + rep.active_topics.join(", ") : "")
         + (rep.terms === 0 ? ". The glossary of the server is empty" : "") + ".";
@@ -40,7 +43,9 @@
       for (var i = 0; i < list.length && i < 60; i++) {
         var c = list[i];
         var row = document.createElement("div");
-        row.textContent = mmss(c.t) + "  " + c.from + "  \u2192  " + c.to + "   (" + c.term + ", " + c.topic + ", " + c.score + ")";
+        row.textContent = mmss(c.t) + "  " + c.from + "  \u2192  " + c.to
+          + (c.kind === "space" ? "   (space)" : c.kind === "case" ? "   (case: " + c.term + ")"
+             : "   (" + c.term + ", " + c.topic + ", " + c.score + ")");
         repEl.appendChild(row);
       }
       if (list.length > 60) {
@@ -62,7 +67,7 @@
           repEl.appendChild(rr);
         }
       }
-      if (n > 0) {
+      if (n + extra > 0) {
         var tip = document.createElement("div");
         tip.style.marginTop = "4px";
         tip.textContent = "The text before the correction is kept as *.preglos.vtt. Translations made earlier keep the old words: translate again.";
