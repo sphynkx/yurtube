@@ -31,10 +31,11 @@
       repEl.textContent = "";
       var head = document.createElement("div");
       var n = rep.changes_total || 0;
-      var extra = (rep.case_fixes || 0) + (rep.space_fixes || 0);
+      var extra = (rep.case_fixes || 0) + (rep.space_fixes || 0) + (rep.sentence_fixes || 0);
       head.textContent = "Terms: " + n + " replacement(s)"
         + (rep.case_fixes ? ", " + rep.case_fixes + " letter case" : "")
         + (rep.space_fixes ? ", " + rep.space_fixes + " spaces before hyphen" : "")
+        + (rep.sentence_fixes ? ", " + rep.sentence_fixes + " capitals after a sentence end" : "")
         + (rep.rejected_by_model ? ", " + rep.rejected_by_model + " rejected by the model check" : "")
         + (rep.active_topics && rep.active_topics.length ? ". Topics in use: " + rep.active_topics.join(", ") : "")
         + (rep.terms === 0 ? ". The glossary of the server is empty" : "") + ".";
