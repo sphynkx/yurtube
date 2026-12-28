@@ -38,7 +38,9 @@
         + (rep.sentence_fixes ? ", " + rep.sentence_fixes + " capitals after a sentence end" : "")
         + (rep.rejected_by_model ? ", " + rep.rejected_by_model + " rejected by the model check" : "")
         + (rep.active_topics && rep.active_topics.length ? ". Topics in use: " + rep.active_topics.join(", ") : "")
-        + (rep.terms === 0 ? ". The glossary of the server is empty" : "") + ".";
+        + (rep.terms === 0 ? ". The glossary of the server is empty" : "") + "."
+        + (rep.topic_hits && Object.keys(rep.topic_hits).length
+           ? " Hits of the topics: " + Object.keys(rep.topic_hits).map(function (k) { return k + " " + rep.topic_hits[k]; }).join(", ") + "." : "");
       repEl.appendChild(head);
       var list = rep.changes || [];
       for (var i = 0; i < list.length && i < 60; i++) {
