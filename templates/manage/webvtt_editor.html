@@ -26,14 +26,14 @@
       .vtt-left .player-host { max-width:100%; }
       #editor-player-wrap { width:100%; overflow:hidden; }
       #vtt-editor-wrap { position:relative; }
-      #vtt-toolbar { display:flex; flex-wrap:wrap; gap:2px; margin-bottom:3px; border-radius:4px; transition:background .2s; }
-      .vtt-tb-btn { min-width:24px; height:22px; padding:0 6px; font-size:12px; line-height:20px; cursor:pointer;
+      #vtt-toolbar { display:flex; flex-wrap:nowrap; overflow-x:auto; gap:1px; margin-bottom:3px; border-radius:4px; transition:background .2s; }
+      .vtt-tb-btn { min-width:22px; height:24px; padding:0 4px; font-size:14px; line-height:22px; cursor:pointer; flex:0 0 auto;
                     border:1px solid #ccc; border-radius:3px; background:#f6f6f6; color:#222; }
       .vtt-tb-btn:hover { background:#e8e8e8; }
       #vtt-textarea {
         display:block; width:100%; box-sizing:border-box; resize:vertical;
-        height:calc(100vh - 216px); min-height:320px;
-        font-family:monospace; font-size:13px; line-height:18px;
+        height:calc(100vh - 238px); min-height:320px;
+        font-family:monospace; font-size:16px; line-height:23px;
         padding:0 6px; border:1px solid #ccc; border-radius:4px;
       }
       @media (max-width: 1000px) {

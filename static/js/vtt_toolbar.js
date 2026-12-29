@@ -84,6 +84,18 @@
   btn("\u2026", "Ellipsis character (U+2026): a pause INSIDE a sentence, no capital letter follows. "
     + "'..' and '...' end a sentence.", "", ellipsis);
 
+  // symbols: inserted instead of the selection, the caret goes after them
+  var SYMS = [
+    ["\u2248", "Approximately equal"], ["\u2260", "Not equal"], ["\u0394", "Delta"], ["\u2030", "Per mille"],
+    ["\u2219", "Bullet operator (multiplication dot)"], ["\u00D7", "Multiplication sign"], ["\u00F7", "Division sign"],
+    ["\u00A9", "Copyright"], ["\u00B0", "Degree"], ["\u00B1", "Plus-minus"]
+  ];
+  SYMS.forEach(function (x, i) {
+    var el = btn(x[0], x[1] + " (U+" + ("0000" + x[0].charCodeAt(0).toString(16).toUpperCase()).slice(-4) + ")", "",
+      function () { put(x[0], ta.selectionStart, ta.selectionEnd); });
+    if (i === 0) el.style.marginLeft = "8px";
+  });
+
   var keys = { b: TAGS[0], i: TAGS[1], u: TAGS[2] };
   ta.addEventListener("keydown", function (e) {
     if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;

@@ -28,12 +28,13 @@
   }
 
   var bar = document.getElementById("vtt-toolbar");
+  var wrap = document.getElementById("vtt-editor-wrap");
   var mark = null;
-  if (bar) {
-    mark = document.createElement("span");
-    mark.style.cssText = "margin-left:auto;font-size:11px;color:#999;align-self:center;";
+  if (bar && wrap) {                                    // the status line is under the text, the toolbar stays one row
+    mark = document.createElement("div");
+    mark.style.cssText = "height:16px;font-size:11px;line-height:16px;color:#999;text-align:right;";
     mark.title = "The text is kept in this browser while you edit; after a failure it is offered at the next opening";
-    bar.appendChild(mark);
+    wrap.parentNode.insertBefore(mark, wrap.nextSibling);
   }
 
   function store() {
