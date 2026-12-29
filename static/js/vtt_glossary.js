@@ -35,6 +35,7 @@
       head.textContent = "Terms: " + n + " replacement(s)"
         + (rep.case_fixes ? ", " + rep.case_fixes + " letter case" : "")
         + (rep.space_fixes ? ", " + rep.space_fixes + " spaces before hyphen" : "")
+        + (rep.subst_fixes ? ", " + rep.subst_fixes + " by the substitution rules" : "")
         + (rep.sentence_fixes ? ", " + rep.sentence_fixes + " capitals after a sentence end" : "")
         + (rep.punct && rep.punct.marks ? ", " + rep.punct.marks + " punctuation marks put in " + rep.punct.runs + " stretch(es)" : "")
         + (rep.punct && rep.punct.rejected ? " (" + rep.punct.rejected + " answers of the model refused: the words were changed)" : "")
@@ -49,7 +50,7 @@
         var c = list[i];
         var row = document.createElement("div");
         row.textContent = mmss(c.t) + "  " + c.from + "  \u2192  " + c.to
-          + (c.kind === "space" ? "   (space)" : c.kind === "case" ? "   (case: " + c.term + ")"
+          + (c.kind === "space" ? "   (space)" : c.kind === "subst" ? "   (substitution rule)" : c.kind === "case" ? "   (case: " + c.term + ")"
              : "   (" + c.term + ", " + c.topic + ", " + c.score + ")");
         repEl.appendChild(row);
       }
