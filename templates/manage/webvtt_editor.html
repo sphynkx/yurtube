@@ -46,8 +46,9 @@
 
     {# The form holds only hidden fields; the controls below are bound to it via the form attribute,
        so buttons inside the player can never submit it. #}
-    <form id="vtt-form" action="/manage/video/{{ video_id }}/vtt/save" method="post">
+    <form id="vtt-form" action="/manage/video/{{ video_id }}/vtt/save" method="post" autocomplete="off">
       <input type="hidden" name="rel_vtt" value="{{ rel_vtt }}">
+      <input type="hidden" name="base" value="{{ content_hash }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     </form>
 
@@ -120,7 +121,7 @@
                height:0; transform:translateY(0);
                background:rgba(255,235,59,0.25);
                pointer-events:none; opacity:0; transition:transform 0.08s linear, height 0.08s linear;"></div>
-          <textarea id="vtt-textarea" name="content" form="vtt-form" spellcheck="true" lang="ru">{{ content }}</textarea>
+          <textarea id="vtt-textarea" name="content" form="vtt-form" autocomplete="off" spellcheck="true" lang="ru">{{ content }}</textarea>
         </div>
       </div>
     </div>

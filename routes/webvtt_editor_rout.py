@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import hashlib
 import time
 import asyncio
 import logging
@@ -164,6 +165,27 @@ async def _storage_write_text(storage: StorageClient, rel: str, content: str, en
             f.write(data)
 
 
+def _text_hash(text: str) -> str:
+    """Short hash of the text of a file as it is served to the editor (to notice a stale editor page)."""
+    return hashlib.sha1((text or "").replace("\r\n", "\n").encode("utf-8", "replace")).hexdigest()[:16]
+
+
+async def _is_stale(storage: StorageClient, rel_path: str, base: Optional[str]) -> bool:
+    """
+    True when the editor page was loaded from an OLDER version of the file than the one stored now (another tab, a job
+    that finished, a page restored by the browser): writing its text would silently throw away the newer text.
+    Pages without "base" (old ones) and an unreadable file are not blocked.
+    """
+    base = (base or "").strip()
+    if not base:
+        return False
+    try:
+        cur = await _storage_read_text(storage, rel_path, encoding="utf-8")
+    except Exception:
+        return False
+    return _text_hash(cur) != base
+
+
 @router.get("/manage/video/{video_id}/vtt/edit")
 async def webvtt_edit(
     request: Request,
@@ -230,6 +252,7 @@ async def webvtt_edit(
             "video_id": video_id,
             "rel_vtt": rel_vtt,
             "content": content,
+            "content_hash": _text_hash(content),
             "video_src_url": video_src_url,
             "subtitles": subtitles,
             "sprites_vtt_url": sprites_vtt_url,
@@ -252,6 +275,7 @@ async def webvtt_save(
     rel_vtt: str = Form(...),
     content: str = Form(...),
     t: Optional[int] = Form(None),
+    base: Optional[str] = Form(None),
     csrf_token: Optional[str] = Form(None),
 ):
     user = get_current_user(request)
@@ -270,6 +294,13 @@ async def webvtt_save(
 
     storage_client: StorageClient = request.app.state.storage
     rel_path = _safe_join_rel(storage_rel, rel_vtt)
+
+    if await _is_stale(storage_client, rel_path, base):
+        return HTMLResponse(
+            "<p>Not saved: the file on the server is newer than the text in this editor page "
+            "(another tab, a finished job, or a page restored by the browser). Your text is still in the editor: "
+            "copy it first, then reload the page.</p><p><a href=\"javascript:history.back()\">Back to the editor</a></p>",
+            status_code=409)
 
     # Write via StorageClient (fix for local/remote)
     await _storage_write_text(storage_client, rel_path, content, encoding="utf-8")
@@ -316,6 +347,7 @@ async def webvtt_normalize(
     video_id: str,
     rel_vtt: str = Form(...),
     content: str = Form(...),
+    base: Optional[str] = Form(None),
     csrf_token: Optional[str] = Form(None),
 ):
     """Saves the text from the editor (as "Save" does) and starts the normalization job on it."""
@@ -346,6 +378,8 @@ async def webvtt_normalize(
 
     storage_client: StorageClient = request.app.state.storage
     rel_path = _safe_join_rel(storage_rel, rel_vtt)
+    if await _is_stale(storage_client, rel_path, base):
+        return JSONResponse({"ok": False, "error": "stale_text"}, status_code=409)
     await _storage_write_text(storage_client, rel_path, content, encoding="utf-8")
 
     try:
@@ -447,6 +481,7 @@ async def webvtt_glossary(
     video_id: str,
     rel_vtt: str = Form(...),
     content: str = Form(...),
+    base: Optional[str] = Form(None),
     csrf_token: Optional[str] = Form(None),
 ):
     """Saves the text from the editor (as "Save" does) and starts the glossary correction on it."""
@@ -479,6 +514,8 @@ async def webvtt_glossary(
 
     storage_client: StorageClient = request.app.state.storage
     rel_path = _safe_join_rel(storage_rel, rel_vtt)
+    if await _is_stale(storage_client, rel_path, base):
+        return JSONResponse({"ok": False, "error": "stale_text"}, status_code=409)
     await _storage_write_text(storage_client, rel_path, content, encoding="utf-8")
 
     try:

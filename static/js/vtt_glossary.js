@@ -105,7 +105,7 @@
             stEl.style.color = "#0a8a66";
             stEl.textContent = "Done, reloading...";
             try { sessionStorage.setItem("vtt_glos_" + vid, JSON.stringify(d.report || {})); } catch (e) {}
-            setTimeout(function () { location.reload(); }, 600);
+            setTimeout(function () { location.replace(location.pathname + location.search); }, 600);
             return;
           }
           if (d.state === "failed") {
@@ -131,6 +131,8 @@
       var fd = new FormData();
       fd.append("rel_vtt", rel);
       fd.append("content", ta.value);
+      var baseEl = document.querySelector("#vtt-form input[name=base]");
+      if (baseEl) fd.append("base", baseEl.value);
       if (csrfInput) fd.append("csrf_token", csrfInput.value);
       fetch(base, { method: "POST", body: fd, credentials: "same-origin" })
         .then(function (r) { return r.json().then(function (j) { return { st: r.status, j: j }; }); })
@@ -138,7 +140,9 @@
           if (!x.j || !x.j.ok) {
             var err = (x.j && x.j.error) || x.st;
             stEl.style.color = "#a00";
-            stEl.textContent = err === "already_running" ? "Already running" : ("Failed: " + err);
+            stEl.textContent = err === "already_running" ? "Already running"
+              : err === "stale_text" ? "Not started: the file on the server is newer than this page. Copy your text, reload the page."
+              : ("Failed: " + err);
             btn.disabled = false;
             if (err === "already_running") poll();
             return;
