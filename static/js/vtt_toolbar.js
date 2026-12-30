@@ -13,9 +13,9 @@
 
   // label, title, before, after, caret ("in": between the tags; "rt": inside <rt>; "href": inside href="")
   var TAGS = [
-    { l: "B", t: "Bold (Ctrl+B)", o: "<b>", c: "</b>", css: "font-weight:bold" },
-    { l: "I", t: "Italic (Ctrl+I)", o: "<i>", c: "</i>", css: "font-style:italic" },
-    { l: "U", t: "Underline (Ctrl+U)", o: "<u>", c: "</u>", css: "text-decoration:underline" },
+    { l: "B", t: "Bold (Ctrl+B, in the Russian layout Ctrl+И: the same key)", o: "<b>", c: "</b>", css: "font-weight:bold" },
+    { l: "I", t: "Italic (Ctrl+I, Ctrl+Ш)", o: "<i>", c: "</i>", css: "font-style:italic" },
+    { l: "U", t: "Underline (Ctrl+U, Ctrl+Г)", o: "<u>", c: "</u>", css: "text-decoration:underline" },
     { l: "S", t: "Strikethrough", o: "<s>", c: "</s>", css: "text-decoration:line-through" },
     { l: "x\u2082", t: "Subscript", o: "<sub>", c: "</sub>" },
     { l: "x\u00B2", t: "Superscript", o: "<sup>", c: "</sup>" },
@@ -97,9 +97,10 @@
   });
 
   var keys = { b: TAGS[0], i: TAGS[1], u: TAGS[2] };
+  var codes = { KeyB: TAGS[0], KeyI: TAGS[1], KeyU: TAGS[2] };   // the key itself, whatever the layout is (Ctrl+И = Ctrl+B)
   ta.addEventListener("keydown", function (e) {
     if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
-    var tag = keys[(e.key || "").toLowerCase()];
+    var tag = codes[e.code] || keys[(e.key || "").toLowerCase()];
     if (!tag) return;
     e.preventDefault();
     apply(tag);
