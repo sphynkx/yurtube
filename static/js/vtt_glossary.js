@@ -41,6 +41,7 @@
         + (rep.punct && rep.punct.rejected ? " (" + rep.punct.rejected + " answers of the model refused: the words were changed)" : "")
         + (rep.rejected_by_model ? ", " + rep.rejected_by_model + " rejected by the model check" : "")
         + (rep.active_topics && rep.active_topics.length ? ". Topics in use: " + rep.active_topics.join(", ") : "")
+        + (rep.lead_topic ? " (leading: " + rep.lead_topic + ")" : "")
         + (rep.terms === 0 ? ". The glossary of the server is empty" : "") + "."
         + (rep.topic_hits && Object.keys(rep.topic_hits).length
            ? " Hits of the topics: " + Object.keys(rep.topic_hits).map(function (k) { return k + " " + rep.topic_hits[k]; }).join(", ") + "." : "");
